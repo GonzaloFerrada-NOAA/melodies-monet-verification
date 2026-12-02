@@ -1,0 +1,37 @@
+# Recipe: RRFS-SD GRIB2 output (rrfs.tCCz.2dfld.3km.fHHH.na.grib2)
+#
+# fields:    raw 2-D GRIB2 records, picked by a regex on the 'wgrib2 -s' inventory.
+#            Each must match exactly ONE record. Test with grep -E (extended
+#            regex, needed for ( | ) +), replacing {lead} by a real hour:
+#              wgrib2 file.grib2 -s | grep -E 'pattern'
+#            {lead} / {lead_m1} -> forecast hour / hour-1.
+#            optional: true -> NaN field if no record matches.
+# variables: same as netCDF recipes (python/xarray expressions on fields,
+#            other entries, and np). Species names = keys of 'species' in
+#            experiments.yaml.
+
+lat: lat                  # provided by the GRIB2 reader (output dims become y, x)
+lon: lon
+output_format: NETCDF3_64BIT
+
+fields:
+  aotk:        ':AOTK:entire atmosphere:[^:]*:aerosol=Total aerosol:aerosol_size <2e-05:aerosol_wavelength >=5.5e-07,<=5.5e-07'
+  # Instantaneous 8-m mass density [kg m-3]. [^:]* = 'NN hour fcst' or 'anl'.
+  # Must start at ':MASSDEN:8 m above ground:' to exclude COLMD/AEMFLX and the
+  # 'Total aerosol' hourly averages.
+  pmtf:        ':PMTF:surface:[^:]*:aerosol=Total aerosol:aerosol_size <2.5e-06'
+  pmtc:        ':PMTC:surface:[^:]*:aerosol=Total aerosol:aerosol_size <1e-05'
+
+variables:
+  aod550:
+    expr: aotk
+    units: "1"
+    long_name: aerosol optical depth at 550 nm
+  pm25:
+    expr: pmtf          # kg m-3 -> ug m-3
+    units: ug m-3
+    long_name: PM2.5 at surface
+  pm10:
+    expr: pmtc
+    units: ug m-3
+    long_name: PM10 at surface

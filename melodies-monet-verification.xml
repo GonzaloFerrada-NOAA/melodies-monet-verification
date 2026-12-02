@@ -20,11 +20,10 @@
 
     <log><cyclestr>&LOG_DIR;/workflow_melodies-monet.@Y@m@d@H.log</cyclestr></log>
     
-    <!-- <cycledef group="mm">202607140000 202607140000 24:00:00</cycledef> -->
-    <cycledef group="mm">202405120000 202405120000 24:00:00</cycledef>
+    <cycledef group="mm">202608080000 202608080000 24:00:00</cycledef>
     
     <metatask name="prep_model">
-        <var name="experiment">CMF-netcdf</var>
+        <var name="experiment">RRFSv1 HRRRv4 cheMPAS-Fire GEFS-Aerosols UFS-Chem</var>
         <task name="prep_model_#experiment#" cycledefs="mm" maxtries="1">
             &RESERVATION_COMPUTE;
             <walltime>00:30:00</walltime>

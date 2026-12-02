@@ -30,11 +30,12 @@ recipe=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" recipe) || recipe=""
 if [[ -z ${recipe} ]]; then
   shopt -s nocasematch                                # case insensitive
   case "${model_name}" in
-    rrfs-sd|rrfs|rrfsv1)                                    base=rrfs-sd ;;
-    mpas-aerosols|chempas-fire|cmf|fire-weather-nest|fwx-nest|fwxnest) base=cmf ;;
-    # hrrr-smoke)                                             base=hrrr-smoke ;;
-    # gefs-aerosols|gcafs|ufs-aerosols)                       base=gefs-aerosols ;;
-    # rap-smoke|rap-chem)                                     base=rap-chem ;;
+    rrfs-sd|rrfs|rrfsv1)            base=rrfs-sd ;;
+    mpas|chempas-fire|cmf)          base=cmf ;;
+    hrrr-smoke|hrrr)                base=hrrr ;;
+    gefs-aerosols|gefs)             base=gefs-aerosols ;;
+    ufs-chem)                       base=ufs-chem ;;
+    # rap-smoke|rap-chem)           base=rap-chem ;;
     *) echo "ERROR: model_name='${model_name}' not supported." >&2; exit 1 ;;
   esac
   shopt -u nocasematch
@@ -103,6 +104,15 @@ ncrcat -O -h "${frames_dir}"/frame_f*.nc "${aqm_file}"
 checkstatus
 isfile "${aqm_file}"
 
+case "${base}" in
+    gefs-aerosols|ufs-chem)
+        tmp_file="${path_out}/tmp_${EXP}_${CDATE}.nc"
+        cdo sellonlatbox,-180.0,180.0,-90.0,90.0 ${aqm_file} ${tmp_file}
+        mv ${tmp_file} ${aqm_file}
+        ncks -O -h -d lon,-180.,0. -d lat,0.,90. ${aqm_file} ${aqm_file}
+    ;;
+esac
+
 rm -rf "${frames_dir}"
 echo "Done: ${aqm_file}"
 
@@ -110,11 +120,23 @@ echo "Done: ${aqm_file}"
 # Regrid AOD data for VIIRS and TEMPO evaluation
 # ---------------------------------------------------------------------------
 tmp_aod="${path_out}/aod_${EXP}_${CDATE}.nc"
+tmp_file="${path_out}/tmp_${EXP}_${CDATE}.nc"
 file_tempo="${path_out}/aod_tempo_regridded_${EXP}_${CDATE}.nc"
 file_viirs="${path_out}/aod_viirs_regridded_${EXP}_${CDATE}.nc"
 cdo_tempo="${AUX_DIR}/cdo_regrid_tempo_regional_0p1.txt"
 cdo_viirs="${AUX_DIR}/cdo_regrid_viirs_regional_0p05.txt"
 ncks -h -O -v aod550 "${aqm_file}" "${tmp_aod}"; isfile "${tmp_aod}"
+
+case "${base}" in
+gefs-aerosols|ufs-chem)
+    T0=$(cdo -s showtimestamp "${tmp_aod}" | awk '{print $1}')
+    T0_DATE=${T0%T*}          # 2026-11-07
+    T0_TIME=${T0#*T}          # 00:00:00
+    cdo inttime,"${T0_DATE}","${T0_TIME}",1hour "${tmp_aod}" "${tmp_file}" ; checkstatus
+    mv -f "${tmp_file}" "${tmp_aod}"
+    ;;
+esac
+
 cdo remapbil,${cdo_tempo} "${tmp_aod}" "${file_tempo}"
 cdo remapbil,${cdo_viirs} "${tmp_aod}" "${file_viirs}"
 
