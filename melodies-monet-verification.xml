@@ -23,7 +23,7 @@
     <cycledef group="mm">202608080000 202608080000 24:00:00</cycledef>
     
     <metatask name="prep_model">
-        <var name="experiment">RRFSv1 HRRRv4 cheMPAS-Fire GEFS-Aerosols UFS-Chem</var>
+        <var name="experiment">RRFSv1 HRRRv4 cheMPAS-Fire UFS-AQM GEFS-Aerosols UFS-Chem</var>
         <task name="prep_model_#experiment#" cycledefs="mm" maxtries="1">
             &RESERVATION_COMPUTE;
             <walltime>00:30:00</walltime>

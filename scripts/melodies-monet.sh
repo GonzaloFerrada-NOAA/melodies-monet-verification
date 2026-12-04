@@ -101,7 +101,6 @@ while IFS= read -r exp; do
     X_TYPE[$exp]=$(  yaml_opt "${YAML_EXPERIMENTS}" "${exp}" model_type          standard)
     X_INIT[$exp]=$(  yaml_opt "${YAML_EXPERIMENTS}" "${exp}" initialization_hr   0)
     X_RELDAY[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" relative_day_to_obs 0)
-    X_COLOR[$exp]=$( yaml_opt "${YAML_EXPERIMENTS}" "${exp}" color               black)
     X_MARKER[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" marker              x)
     X_LSTYLE[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" linestyle           -)
     X_MSIZE[$exp]=$( yaml_opt "${YAML_EXPERIMENTS}" "${exp}" markersize          8)
@@ -120,6 +119,13 @@ if (( ${#EXPS[@]} == 0 )); then
     exit 1
 fi
 echo "Experiments: ${EXPS[*]}  (max simulation length ${MAX_SIM_LENGTH} h)"
+
+# Colours: same rules as the website (ush/exp_colors.py): given colour, else next free default
+colors=$(${PYTHON} ${USH_DIR}/exp_colors.py "${YAML_EXPERIMENTS}") \
+    || { echo "ERROR: exp_colors.py failed"; exit 1; }
+while IFS=$'\t' read -r exp hex; do
+    X_COLOR[$exp]=${hex}
+done <<< "${colors}"
 
 #------------------------------------------------------------------------------
 # Dates: analysis window is CYCLE_DATE to CYCLE_DATE + longest simulation

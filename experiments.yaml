@@ -1,15 +1,15 @@
 RRFSv1:
-  raw_output_directory: '/scratch5/BMC/gsd-fv3-dev/Gonzalo.Ferrada/RRFS-SD/rrfs.{init?fmt=%Y%m%d}/{init?fmt=%H}'
+  raw_output_directory: '/path/to/rrfs-sd/rrfs.{init?fmt=%Y%m%d}/{init?fmt=%H}'
   raw_output_filenames: 'rrfs.t{init?fmt=%H}z.2dfld.3km.f{lead?fmt=%3H}.na.grib2'
   raw_output_format: 'grib2'  # 'grib2' or 'netcdf'
-  model_name: 'rrfs' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem'
+  model_name: 'rrfs' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem', 'ufs-aqm'
   model_type: 'standard' # 'standard', or the options accepted by melodies-monet in the mod_type argument
   initialization_hr: 0
   simulation_length_hr: 48
   output_interval_hr: 1
   relative_day_to_obs: 0 # if retro, then 0
   # Plot line settings:
-  color: 'red'
+  color: '#4269d0'
   marker: '.'
   linestyle: '-'
   markersize: 8
@@ -28,17 +28,17 @@ RRFSv1:
     vis: "visibility"
     
 HRRRv4: 
-  raw_output_directory: '/scratch5/BMC/gsd-fv3-dev/Gonzalo.Ferrada/HRRR-Smoke/{init?fmt=%Y%m%d%H}'
+  raw_output_directory: '/path/to/hrrr-smoke/{init?fmt=%Y%m%d%H}'
   raw_output_filenames: 'hrrr.t{init?fmt=%H}z.wrfsfcf{lead?fmt=%2H}.grib2'
   raw_output_format: 'grib2'  # 'grib2' or 'netcdf'
-  model_name: 'hrrr' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem'
+  model_name: 'hrrr' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem', 'ufs-aqm'
   model_type: 'standard' # 'standard', or the options accepted by melodies-monet in the mod_type argument
   initialization_hr: 0
   simulation_length_hr: 48
   output_interval_hr: 1
   relative_day_to_obs: 0 # if retro, then 0
   # Plot line settings:
-  color: 'blue'
+  color: '#6cc5b0'
   marker: '.'
   linestyle: '-'
   markersize: 8
@@ -56,17 +56,17 @@ HRRRv4:
     vis: "visibility"
 
 cheMPAS-Fire:
-  raw_output_directory: '/scratch5/BMC/gsd-fv3-dev/Gonzalo.Ferrada/CMF/{init?fmt=%Y%m%d%H}'
+  raw_output_directory: '/path/to/chempas-fire/{init?fmt=%Y%m%d%H}'
   raw_output_filenames: 'mpassit.{valid?fmt=%Y-%m-%d_%H}.00.00.nc'
   raw_output_format: 'netcdf'  # 'grib2' or 'netcdf'
-  model_name: 'cmf' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem'
+  model_name: 'cmf' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem', 'ufs-aqm'
   model_type: 'standard' # 'standard', or the options accepted by melodies-monet in the mod_type argument
   initialization_hr: 0
   simulation_length_hr: 48
   output_interval_hr: 1
   relative_day_to_obs: 0 # 0 if retro run
   # Plot line settings:
-  color: 'red'
+  color: '#ff725c'
   marker: '.'
   linestyle: '-'
   markersize: 8
@@ -83,18 +83,44 @@ cheMPAS-Fire:
     pp1h: "precip1Hour"
     vis: "visibility"
     
+UFS-AQM:
+  raw_output_directory: '/path/to/aqm/{init?fmt=%Y%m%d}/{init?fmt=%H}'
+  raw_output_filenames: 'aqm.t{init?fmt=%H}z.chem_sfc.f{lead?fmt=%3H}.nc aqm.t{init?fmt=%H}z.met_sfc.f{lead?fmt=%3H}.nc aqm.t{init?fmt=%H}z.aod.f{lead?fmt=%3H}.nc'
+  raw_output_format: 'netcdf'
+  model_name: 'UFS-AQM'
+  model_type: 'standard'
+  initialization_hr: 12
+  first_lead_hr: 1
+  simulation_length_hr: 72
+  output_interval_hr: 1
+  relative_day_to_obs: 0
+  color: '#9c6b4e'
+  marker: '.'
+  linestyle: '-'
+  markersize: 8
+  linewidth: 1.5
+  species:
+    aod550: "aod_550nm"
+    o3: "OZONE"
+    no2: "NO2"
+    pm25: "PM2.5"
+    t2m: "TEMP"
+    t2m: "temperature"
+    ws: "windSpeed"
+    wd: "windDir"
+    
 GEFS-Aerosols: 
-  raw_output_directory: '/scratch5/BMC/gsd-fv3-dev/Gonzalo.Ferrada/GEFS-Aerosols'
+  raw_output_directory: '/path/to/gefs-aerosols'
   raw_output_filenames: 'gefs.chem.t{init?fmt=%H}z.a2d_0p25.f{lead?fmt=%3H}.grib2'
   raw_output_format: 'grib2'  # 'grib2' or 'netcdf'
-  model_name: 'gefs' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem'
+  model_name: 'gefs' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem', 'ufs-aqm'
   model_type: 'standard' # 'standard', or the options accepted by melodies-monet in the mod_type argument
   initialization_hr: 0
   simulation_length_hr: 48
   output_interval_hr: 3
   relative_day_to_obs: 0 # if retro, then 0
   # Plot line settings:
-  color: 'blue'
+  color: '#a463f2'
   marker: '.'
   linestyle: '-'
   markersize: 8
@@ -106,17 +132,17 @@ GEFS-Aerosols:
     pm10: "PM10"
 
 UFS-Chem: 
-  raw_output_directory: '/scratch5/BMC/gsd-fv3-dev/Gonzalo.Ferrada/UFS-Chem/{init?fmt=%Y%m%d%H}/0p25'
+  raw_output_directory: '/path/to/ufs-chem/{init?fmt=%Y%m%d%H}/0p25'
   raw_output_filenames: 'gfs.t{init?fmt=%H}z.pgrb2.0p25.f{lead?fmt=%3H}'
   raw_output_format: 'grib2'  # 'grib2' or 'netcdf'
-  model_name: 'ufs-chem' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem'
+  model_name: 'ufs-chem' # 'rrfs', 'cmf', 'hrrr', 'gefs', 'ufs-chem', 'ufs-aqm'
   model_type: 'standard' # 'standard', or the options accepted by melodies-monet in the mod_type argument
   initialization_hr: 0
   simulation_length_hr: 48
   output_interval_hr: 6
   relative_day_to_obs: 0 # if retro, then 0
   # Plot line settings:
-  color: 'blue'
+  color: '#ff89b7'
   marker: '.'
   linestyle: '-'
   markersize: 8

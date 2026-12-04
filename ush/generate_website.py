@@ -38,10 +38,9 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 import yaml
+from exp_colors import resolve as resolve_colors
 
-# Experiment colours, given in the order of --experiments (then experiments.fallback_colors)
-EXP_COLORS = ["#4269D0", "#FF725C", "#EFB118", "#6CC5B0", "#9c6b4e",
-              "#a463f2", "#ff89b7", "#3ca951", "#97bbf5"]
+
 PLOTLY_CDN = "https://cdn.plot.ly/plotly-2.30.0.min.js"
 
 # =========================================================================
@@ -135,7 +134,8 @@ if ARGS.experiments_yaml:
         xyaml = yaml.safe_load(f) or {}                   # scalars (output_interval_hr, ...)
     SPC = species_maps(ARGS.experiments_yaml)             # species mapping, duplicates kept
 ecfg = cfg.get("experiments") or {}
-palette = EXP_COLORS + list(ecfg.get("fallback_colors") or [])
+# Same colours as the static plots; all of experiments.yaml (file order), not just --experiments
+COLORS = resolve_colors(xyaml or {n: None for n in ARGS.experiments})
 labels = ecfg.get("labels") or {}
 EXPS = []
 for k, name in enumerate(ARGS.experiments):
@@ -143,7 +143,7 @@ for k, name in enumerate(ARGS.experiments):
     EXPS.append({
         "id": name,
         "label": str(labels.get(name, name)),
-        "color": palette[k % len(palette)],
+        "color": COLORS.get(name, "#808080"),       # grey only if not in experiments.yaml
         "style": ecfg.get("default_style", "solid"),
         # hours between model outputs: where its lines break
         "every": int(x.get("output_interval_hr") or ecfg.get("default_output_hours", 1)),

@@ -14,6 +14,7 @@ raw_output_filenames=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" raw_output_filena
 raw_output_format=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" raw_output_format)
 simulation_length_hr=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" simulation_length_hr)
 output_interval_hr=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" output_interval_hr) || output_interval_hr=1
+first_lead_hr=$(yaml_get "${YAML_EXPERIMENTS}" "${EXP}" first_lead_hr) || first_lead_hr=0
 
 # Species: two parallel arrays (same index = same species, file order kept)
 SPECIES_MODEL=(); SPECIES_MM=()
@@ -35,6 +36,7 @@ if [[ -z ${recipe} ]]; then
     hrrr-smoke|hrrr)                base=hrrr ;;
     gefs-aerosols|gefs)             base=gefs-aerosols ;;
     ufs-chem)                       base=ufs-chem ;;
+    ufs-aqm|aqm|aqmv7|online-cmaq)  base=ufs-aqm ;;
     # rap-smoke|rap-chem)           base=rap-chem ;;
     *) echo "ERROR: model_name='${model_name}' not supported." >&2; exit 1 ;;
   esac
@@ -55,7 +57,7 @@ ismkdir "${frames_dir}"
 read -ra templates <<< "${raw_output_filenames}"
 jobs="${frames_dir}/jobs.txt"
 : > "${jobs}"
-for (( lead=0; lead<=simulation_length_hr; lead+=output_interval_hr )); do
+for (( lead=first_lead_hr; lead<=simulation_length_hr; lead+=output_interval_hr )); do
     inputs=()
     for tpl in "${templates[@]}"; do
         f=$(fill_template "${raw_output_directory}/${tpl}" "${CDATE}" "${lead}")

@@ -1,0 +1,45 @@
+# Recipe: UFS-AQM (AQMv7) native netCDF from post.tar, merged per lead:
+#   aqm.tCCz.chem_sfc.fHHH.nc  (o3, no, no2 [ppbv], PM25_TOT [ug/m3], lat/lon)
+#   aqm.tCCz.met_sfc.fHHH.nc   (tmp2m, ugrd10m, vgrd10m, spfh2m, dswrf, hpbl)
+#   aqm.tCCz.aod.fHHH.nc       (aod)
+# chem_sfc MUST be listed first in experiments.yaml: it is the only file with lat/lon.
+# Not available in these files: CO, PM10, precipitation, visibility, ceiling,
+# dewpoint (no surface pressure to convert spfh2m).
+
+lat: lat
+lon: lon
+output_format: NETCDF3_64BIT
+
+variables:
+  aod550:
+    expr: aod
+    units: "1"
+    long_name: aerosol optical depth at 550 nm
+  o3:
+    expr: o3                          # already ppbv
+    units: ppbv
+    long_name: surface ozone
+  no2:
+    expr: no2                         # already ppbv
+    units: ppbv
+    long_name: surface NO2
+  pm25:
+    expr: PM25_TOT                    # already ug m-3
+    units: ug m-3
+    long_name: surface PM2.5
+  t2m:
+    expr: tmp2m - 273.15
+    units: degC
+    long_name: 2-m temperature
+  ws:
+    expr: (ugrd10m**2 + vgrd10m**2)**0.5
+    units: m s-1
+    long_name: 10-m wind speed
+  wd:
+    expr: 180.0 + np.degrees(np.arctan2(ugrd10m, vgrd10m))   # direction FROM
+    units: degree
+    long_name: 10-m wind direction
+  # dswrf:
+  #   expr: dswrf
+  #   units: W m-2
+  #   long_name: surface downward shortwave radiation

@@ -101,7 +101,6 @@ experiments:
   observation: {label: Observation, color: "#000000"}
   default_style: solid             # solid | dash | dot | dashdot
   default_output_hours: 1          # if experiments.yaml has no output_interval_hr
-  fallback_colors: ["#17becf", "#bcbd22", "#e377c2", "#7f7f7f", "#ff7f0e"]   # after the built-in colours
   # labels: {rrfs-netcdf: RRFS-SD}  # name shown, when it differs from the experiments.yaml key
 
 # Workflow species names (paired file prefix) -> names shown on the website
