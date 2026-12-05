@@ -1,7 +1,12 @@
 # Change log - ordered from newest to oldest
 
+2026-12-04:     New optional experiments.yaml key 'radius_of_influence' (meters,
+                default 12000) used for station pairing in melodies-monet.sh.
+                GEFS-Aerosols and UFS-Chem (0.25 deg) set to 25000.
+                Added support for UFS-AQM model (netCDF only).
+
 2026-12-02:     Added support for additional models in GRIB2 format only:
                 HRRRv4, GEFS-Aerosols, and UFS-Chem.
-                
+
 2026-11-20:     First major update with support for RRFSv1 and cheMPAS-Fire
                 output (netCDF and GRIB2).

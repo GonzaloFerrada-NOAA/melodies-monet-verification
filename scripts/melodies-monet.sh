@@ -91,7 +91,7 @@ record() { printf "%-12s %-18s %s\n" "$1" "$2" "$3" >> ${STATUS_FILE}; }
 [[ -r ${YAML_EXPERIMENTS} ]] || { echo "ERROR: missing ${YAML_EXPERIMENTS}"; exit 1; }
 
 EXPS=()
-declare -A X_TYPE X_INIT X_LEN X_RELDAY X_COLOR X_MARKER X_LSTYLE X_MSIZE X_LWIDTH X_SPC
+declare -A X_TYPE X_INIT X_LEN X_RELDAY X_ROI X_COLOR X_MARKER X_LSTYLE X_MSIZE X_LWIDTH X_SPC
 MAX_SIM_LENGTH=0
 
 while IFS= read -r exp; do
@@ -101,6 +101,7 @@ while IFS= read -r exp; do
     X_TYPE[$exp]=$(  yaml_opt "${YAML_EXPERIMENTS}" "${exp}" model_type          standard)
     X_INIT[$exp]=$(  yaml_opt "${YAML_EXPERIMENTS}" "${exp}" initialization_hr   0)
     X_RELDAY[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" relative_day_to_obs 0)
+    X_ROI[$exp]=$(   yaml_opt "${YAML_EXPERIMENTS}" "${exp}" radius_of_influence 12000)
     X_MARKER[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" marker              x)
     X_LSTYLE[$exp]=$(yaml_opt "${YAML_EXPERIMENTS}" "${exp}" linestyle           -)
     X_MSIZE[$exp]=$( yaml_opt "${YAML_EXPERIMENTS}" "${exp}" markersize          8)
@@ -206,7 +207,7 @@ for species in "${SPECIES[@]}"; do
       label=${exp}
       pairs+=("'${platform}_${label}'")
       models+=("'${label}'")
-      echo "Using model ${label} (${modvar} -> ${species})"
+      echo "Using model ${label} (${modvar} -> ${species}, radius_of_influence ${X_ROI[$exp]} m)"
 
       {                                      # append this model's YAML entry
         echo "  ${label}:"
@@ -216,7 +217,7 @@ for species in "${SPECIES[@]}"; do
         # No mod_kwargs: they'd be passed straight to xr.open_dataset().
         echo "    mod_type: '${X_TYPE[$exp]}'"
         if [[ ${platform} == airnow ]]; then echo "    projection: ~"; fi   # YAML null
-        echo "    radius_of_influence: 12000 #meters"
+        echo "    radius_of_influence: ${X_ROI[$exp]} #meters"
         echo "    mapping: #model species name : obs species name"
         echo "      ${platform}:"
         echo "        ${modvar}: \"${species}\""

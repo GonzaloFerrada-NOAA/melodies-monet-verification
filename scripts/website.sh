@@ -53,7 +53,9 @@ cd "${RUN_WEB}"
 ${SRUN_PYTHON} "${USH_DIR}/generate_website.py" "${CONFIG}" \
     --cycle            "${CDATE}"      \
     --experiments      "${EXPS[@]}"    \
-    --experiments-yaml "${YAML_EXPERIMENTS}"
+    --experiments-yaml "${YAML_EXPERIMENTS}" \
+    --include-hms       "${DASHBOARD_INCLUDE_HMS:-true}" \
+    --include-model-aod "${DASHBOARD_INCLUDE_MODEL_AOD_LAYERS:-true}"
 checkstatus
 
 isfile "${WEB_DIR}/index.html"

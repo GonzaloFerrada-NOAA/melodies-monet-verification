@@ -37,7 +37,7 @@ paths:
 #             (names after species_aliases); default = selected when the page opens
 # A page is only written when its data exist; buttons of missing pages are greyed out.
 # --------------------------------------------------------------------------
-start_page: airnow
+start_page: null                 # page selected when the website opens; null = none (reference layers only)
 pages:
   airnow:
     label: AirNow
@@ -87,7 +87,7 @@ reference:
     label: VIIRS AOD 550 nm
     type: aod
     dataset: viirs
-    show: false
+    show: true
   tempo:
     label: TEMPO AOD 550 nm
     type: aod
@@ -243,40 +243,67 @@ map:
 # --------------------------------------------------------------------------
 # Discrete colour scales: bound i = LOWER edge of bin i (colors[i] for [bounds[i], bounds[i+1])).
 # Variables listed get coloured circles; others keep drop markers.
+# metric = observation statistic over the window that colours each station:
+#   max | min | mean | sum (total) | mode (most frequent bin of 'bounds'); default max.
+# circular: true = values below the first bound go to the last bin (directions).
 # --------------------------------------------------------------------------
 color_scales:
   default_colors: ["#ADD8E6", "#59B61F", "#F6D348", "#EA8C33", "#DF4633", "#8B0000", "#B33FBA"]
   variables:
     AOD 550 nm:
+      metric: 'mean'
       bounds: [0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.2, 1.5]
       colors: ["#E3E3E3", "#CCD8DF", "#B5CDDB", "#9FC2D7", "#88B7D3", "#55B45E", "#C4D779", "#FBD37A",
                "#FCAA5F", "#F5854E", "#E2553B", "#C21B26", "#9B1B47", "#AF527E", "#FFC0CB"]
     AOD bias:                   # model - satellite, symmetric around 0
-      bounds: [-0.7, -0.6, -0.5, -0.4, -0.3, -0.2, -0.1, -0.05, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
-      colors: ["#053061", "#2166ac", "#4393c3", "#6baed6", "#92c5de", "#c6dbef", "#e3eef8", "#f7f7f7",
-               "#fde0d2", "#fcbba1", "#f4a582", "#e8735a", "#d6604d", "#b2182b", "#67001f"]
+      metric: 'mean'
+      bounds: [-0.6, -0.5, -0.4, -0.3, -0.2, -0.1, -0.1, -0.1, 0.1, 0.1, 0.1, 0.2, 0.3, 0.4, 0.5]
+      colors: ["#040ED8", "#255AFF", "#4EA2FF", "#78CBFF", "#93E5FF", "#AAF3FF", "#CAFEFF", "#ECECEC", 
+               "#FFFB3D", "#FFE000", "#FFAE00", "#FF6700", "#FF1500", "#DB0000", "#9E0000"]
     PM2.5:
+      metric: 'mean'
       bounds: [0, 2, 10, 25, 50, 100, 200]
     PM10:
+      metric: 'mean'
       bounds: [0, 20, 50, 100, 250, 500, 1000]
     NO2:
+      metric: 'mean'
       bounds: [0, 2, 4, 10, 20, 40, 60]
     Ozone:
+      metric: 'mean'
       bounds: [35, 45, 55, 65, 75, 85, 95]
     CO:
+      metric: 'mean'
       bounds: [100, 200, 400, 600, 800, 1000, 2000]
     2-m temperature:
+      metric: 'mean'
       bounds: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40]
       colors: ["#E6E6FA", "#BBC3F0", "#5781F7", "#1692F5", "#23DDF5", "#2CCFA6", "#22E215",
                "#A7FA0A", "#F1DE22", "#FC9E18", "#F96019", "#E61F5C", "#F76DD6"]
     2-m dew-point:
+      metric: 'mean'
       bounds: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40]
       colors: ["#E6E6FA", "#BBC3F0", "#5781F7", "#1692F5", "#23DDF5", "#2CCFA6", "#22E215",
                "#A7FA0A", "#F1DE22", "#FC9E18", "#F96019", "#E61F5C", "#F76DD6"]
     1-hr acc. precip.:
+      metric: 'sum'
       bounds: [0, 0.25, 0.5, 1, 2, 4, 6, 10, 15, 25]
       colors: ["#FFFFFF", "#C7E9C0", "#A1D99B", "#74C476", "#31A354", "#006D2C",
                "#FED976", "#FD8D3C", "#E31A1C", "#800026"]
+    Wind speed:
+      metric: 'mean'
+      bounds: [0, 0.25, 0.5, 1, 2, 4, 6, 10, 15, 25]
+      colors: ["#DDD1E7", "#B7D0E9", "#91CEEB", "#AFDE9D", "#E4F434", "#FFDC10", 
+               "#FF972F", "#FF6D56", "#FF9790", "#FFC0CB"]
+    Wind direction:
+      metric: 'mode'
+      circular: true            # below 22.5 deg -> last bin (337.5-22.5 = N)
+      bounds: [22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5]
+      colors: ["#DC143C", "#EE8A1E", "#FFFF00", "#80FF80", "#00FFFF", "#8080FF", "#FF00FF", "#EE0A9E"]
+    Visibility:
+      metric: 'mean'
+      bounds: [0, 1, 2, 4, 6, 8]
+      colors: ["#787878", "#939393", "#AEAEAE", "#C9C9C9", "#E4E4E4", "#FFFFFF"]
 
 # Station markers
 stations:

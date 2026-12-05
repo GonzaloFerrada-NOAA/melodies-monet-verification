@@ -46,6 +46,10 @@ source "${TOOLS_DIR}/yaml_helpers.sh"
 : "${CDATE:?CDATE not set (expected YYYYMMDDHH)}"
 set_date_vars "${CDATE}"        # YYYYMMDD, YYYY, YY, MM, DD, HH, JJJ, CYCLE_DATE
 
+# ---- Settings for dashboard website ----
+_mm_default DASHBOARD_INCLUDE_HMS               true
+_mm_default DASHBOARD_INCLUDE_MODEL_AOD_LAYERS  false # enable model aod and bias layers
+
 # ---- melodies-monet options ----
 _mm_default MELODIES_MONET_MAKE_PLOTS false # if true, the melodies-monet task will make spatial, line, timeseries PNG (more time consuming)
                                  # set to false if you're only interested on producing the interactive website.

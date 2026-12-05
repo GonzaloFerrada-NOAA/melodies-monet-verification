@@ -86,6 +86,7 @@ CMF-netcdf:
   simulation_length_hr: 24        # forecast length to verify
   output_interval_hr: 1
   relative_day_to_obs: 0          # 0 for retrospective runs
+  radius_of_influence: 12000      # optional, meters (default 12000)
   # recipe: /path/to/custom_recipe.yaml   # optional: overrides the default recipe
   # plot style
   color: 'red'
@@ -109,6 +110,7 @@ CMF-netcdf:
 Notes:
 - **File-name templates** use METplus-style tokens: `{init?fmt=%Y%m%d%H}` (cycle time), `{valid?fmt=...}` (init + lead), `{lead?fmt=%3H}` (zero-padded lead hours). Several space-separated templates are allowed when one lead time is split across files (e.g. `'dynf{lead?fmt=%3H}.nc phyf{lead?fmt=%3H}.nc'`).
 - **Recipe** = `aux/recipes/<rrfs-sd|cmf>_<raw_output_format>.yaml`. It defines how each model variable on the left side of `species` is computed from the raw output; every species key must exist in the recipe.
+- **`radius_of_influence`** (meters, optional, default `12000`) is passed to MELODIES-MONET for the station pairing (`melodies-monet` task only): a station farther than this from the nearest model grid point gets no model value. Use a value larger than half the grid-cell diagonal, e.g. `12000` for 3 km grids and `25000` for 0.25° global grids.
 - Remove a species from the mapping if your run does not produce it (e.g. `pm10` for smoke-only runs); it is then skipped for that experiment.
 - The file is read by a small built-in parser (`tools/yaml_helpers.sh`), not a full YAML library: keep the two-level layout shown above (repeated keys under `species` are intentional and supported).
 

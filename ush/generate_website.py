@@ -54,6 +54,23 @@ ap.add_argument("--experiments", nargs="+", required=True,
 ap.add_argument("--experiments-yaml", default=None,
                 help="experiments.yaml: species mapping and output_interval_hr of each experiment")
 ap.add_argument("--pages", nargs="+", default=None, help="build only these pages (default: all in 'pages')")
+
+
+def on_off(v):
+    """'true'/'false' (also yes/no, 1/0, on/off; any case) -> bool, for the --include-* flags."""
+    s = str(v).strip().lower()
+    if s in ("true", "yes", "1", "on"):
+        return True
+    if s in ("false", "no", "0", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {v!r}")
+
+
+# From mm.settings via website.sh (DASHBOARD_INCLUDE_*); both default to true when run by hand
+ap.add_argument("--include-hms", type=on_off, default=True,
+                help="true|false: HMS fire pages/layers (type 'fires')")
+ap.add_argument("--include-model-aod", type=on_off, default=True,
+                help="true|false: model AOD + bias pages (type 'aod_bias'); heavy with many experiments")
 ARGS = ap.parse_args()
 with open(ARGS.config) as f:
     cfg = yaml.safe_load(f)
@@ -158,6 +175,7 @@ print("Experiments: " + ", ".join(f"{e['id']} ({e['color']})" for e in EXPS))
 # ---- Discrete colour scales. Bound i = lower edge of bin i. A variable uses its own
 # 'colors' if given, otherwise the first len(bounds) default colours.
 color_scales = {}
+STATION_METRICS = ("max", "min", "mean", "sum", "mode")
 cs = cfg.get("color_scales") or {}
 default_colors = cs.get("default_colors", [])
 for var, spec in (cs.get("variables") or {}).items():
@@ -173,7 +191,16 @@ for var, spec in (cs.get("variables") or {}).items():
             sys.exit(f"color_scales: '{var}' has {len(bounds)} bounds but only {len(default_colors)} "
                      f"default colors; give it its own 'colors' list")
         colors = default_colors[:len(bounds)]
-    color_scales[str(var)] = {"bounds": bounds, "colors": list(colors)}
+    if len(set(bounds)) < len(bounds):
+        print(f"WARNING: color_scales: '{var}' repeats bounds; zero-width bins (and their colours) are never used")
+    # metric: observation value that colours a station (stations pages)
+    #   max | min | mean | sum (window total) | mode (most frequent bin of 'bounds')
+    metric = str(spec.get("metric", "max")).lower()
+    if metric not in STATION_METRICS:
+        sys.exit(f"color_scales: '{var}' metric must be one of {', '.join(STATION_METRICS)}, got {metric!r}")
+    # circular: values below the first bound fall in the LAST bin (wind direction: 337.5-22.5 = N)
+    color_scales[str(var)] = {"bounds": bounds, "colors": list(colors), "metric": metric,
+                              "circular": bool(spec.get("circular", False))}
 
 
 def scale_of(spec, where):
@@ -296,6 +323,7 @@ def build_stations(page, pc):
         return None
 
     db = {}                                         # sid -> {name, lat, lon, data: {species: ...}}
+    no_model = 0                                    # (station, species) dropped: no model data
     for sp, frs in frames.items():
         T = sorted(set().union(*[fr["times"] for fr in frs]))     # union of the time axes
         tpos = {t: i for i, t in enumerate(T)}
@@ -317,9 +345,12 @@ def build_stations(page, pc):
         for j, (s, nm, la, lo) in enumerate(meta):
             if not (np.isfinite(la) and np.isfinite(lo)):
                 continue
+            # No experiment has a value here (station outside every model domain, or farther than
+            # radius_of_influence from the grid): drop it for this variable, even if it has obs
+            if not any(np.isfinite(mods[e][:, j]).any() for e in order):
+                no_model += 1
+                continue
             cols = {"Observation": obs[:, j], **{e: mods[e][:, j] for e in order}}
-            if not any(np.isfinite(c).any() for c in cols.values()):
-                continue                            # nothing at all for this site
             st = db.setdefault(s, {"name": nm, "lat": round(float(la), 4), "lon": round(float(lo), 4), "data": {}})
             st["data"][sp] = {"time": tstr, "series": {k: [rnd(x, nd) for x in v] for k, v in cols.items()}}
 
@@ -328,6 +359,8 @@ def build_stations(page, pc):
     available = [v for v in species if any(st["obs_max"].get(v) is not None for st in payload["stations"].values())]
     exp_avail = {v: [c for c in payload["species"][v]["avail"] if c != "Observation"] for v in species}
     print(f"{page}: {len(payload['stations'])} stations; species with observations: {', '.join(available) or 'none'}")
+    if no_model:
+        print(f"{page}: {no_model} station/variable pair(s) dropped (no model data at the station)")
     return payload, {"species": species, "available": available, "expAvail": exp_avail}
 
 
@@ -683,6 +716,20 @@ AOD_DISPLAY = {"start": str(ad.get("start", "mean")), "opacity": float(ad.get("o
 #    pages:     observation platforms (buttons); reference: layers over any platform
 # =========================================================================
 REFS = cfg.get("reference") or {}
+
+# Page types left out by the --include-* flags: not built and not listed in index.html
+# (no button / left-panel row, also for older cycles). A file left from an earlier run
+# of this cycle is deleted so the website does not keep the excluded data.
+EXCLUDED_TYPES = set()
+if not ARGS.include_hms:
+    EXCLUDED_TYPES.add("fires")
+if not ARGS.include_model_aod:
+    EXCLUDED_TYPES.add("aod_bias")
+EXCLUDED = [k for k, pc in [*PAGES.items(), *REFS.items()] if pc.get("type") in EXCLUDED_TYPES]
+PAGES = {k: pc for k, pc in PAGES.items() if k not in EXCLUDED}
+REFS = {k: pc for k, pc in REFS.items() if k not in EXCLUDED}
+if EXCLUDED:
+    print("Left out (DASHBOARD_INCLUDE_* settings): " + ", ".join(EXCLUDED))
 for _k in set(PAGES) & set(REFS):
     sys.exit(f"'{_k}' is both in 'pages' and in 'reference'; file names must differ")
 DATA_FORMAT = 2                                     # bump when the data files change shape
@@ -715,6 +762,11 @@ def write_pages():
            "windowHours": WIN_HOURS}
     write_atomic(os.path.join(CYCLE_DIR, "cycle.json"), json.dumps(run))
     counts = []
+    for page in EXCLUDED:                               # left over from an earlier run of this cycle
+        old = os.path.join(CYCLE_DIR, f"{page}.html")
+        if os.path.exists(old):
+            os.remove(old)
+            print(f"--- {page}: excluded -> removed {old}")
     for page, pc in [*PAGES.items(), *REFS.items()]:
         if ARGS.pages and page not in ARGS.pages:
             continue
@@ -790,7 +842,7 @@ def write_index():
             for r, rc in REFS.items()]
     idx = {
         "title": TITLE, "pages": pages, "refs": refs, "cycles": cycles,
-        "startPage": cfg.get("start_page") or (pages[0]["id"] if pages else None),
+        "startPage": cfg.get("start_page") or None,    # None = no platform: reference layers only
         "experiments": [{k: e[k] for k in ("id", "label", "color", "style")} for e in EXPS],
         "observation": OBSERVATION, "opacity": AOD_DISPLAY["opacity"],
         "visible": [{"id": v["id"], "label": v["label"]} for v in VISIBLE["layers"]], "visibleStart": VISIBLE["start"],
@@ -1110,7 +1162,11 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         const TRANSPARENT = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
         const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
         const VIS_DAYS = [];                                 // days of the window (one composite per day)
-        for (let t = Date.parse(CFG.window[0].slice(0, 10) + "T00:00:00Z"); t <= tms(CFG.window[1]); t += 86400000) VIS_DAYS.push(isoDay(t));
+        // A day is listed only if the window goes past 12Z of it: drops e.g. the last day of a
+        // 48-h cycle from 00Z, whose only hour is 00Z (always keeps at least one day)
+        const visEnd = tms(CFG.window[1]);
+        for (let t = Date.parse(CFG.window[0].slice(0, 10) + "T00:00:00Z"); t <= visEnd; t += 86400000)
+            if (t + 12 * 3600000 < visEnd || !VIS_DAYS.length) VIS_DAYS.push(isoDay(t));
         let visDay = VIS_DAYS.includes(CFG.cycle.slice(0, 10)) ? CFG.cycle.slice(0, 10) : VIS_DAYS[0];
         const visLayers = {};                                // id -> tile layer
         let visKey = null, visSyncing = false;
@@ -1118,11 +1174,22 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             visLayers[v.id] = L.tileLayer(VIS.url, { layer: v.layer, time: visDay, pane: "visPane", tileSize: 256,
                 maxNativeZoom: VIS.maxNativeZoom, maxZoom: 19, attribution: VIS.attribution, errorTileUrl: TRANSPARENT });
         });
+        // New day: remove + add the tile layer (full reset of its tile levels, like zooming out
+        // and in). redraw() alone, called repeatedly while dragging the day slider, could leave
+        // tiles drawn at the wrong place (another region, or a low-zoom world image).
+        function reloadVis(l) {
+            const was = visSyncing;
+            visSyncing = true;                               // not a user toggle in the layer control
+            l.options.time = visDay;
+            if (map.hasLayer(l)) map.removeLayer(l);
+            map.addLayer(l);
+            visSyncing = was;
+        }
         function setVisible(key) {                          // key = id or null
             visKey = visLayers[key] ? key : null;
             visSyncing = true;
             Object.entries(visLayers).forEach(([id, l]) => {
-                if (id === visKey) { l.options.time = visDay; if (!map.hasLayer(l)) map.addLayer(l); else l.redraw(); }
+                if (id === visKey) { if (!map.hasLayer(l) || l.options.time !== visDay) reloadVis(l); }
                 else if (map.hasLayer(l)) map.removeLayer(l);
             });
             visSyncing = false;
@@ -1142,12 +1209,14 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             document.getElementById("vis-prev").disabled = i <= 0;
             document.getElementById("vis-next").disabled = i >= VIS_DAYS.length - 1;
         }
-        function setVisDay(d) {
+        let visTimer = null;
+        function setVisDay(d, wait) {                       // wait: debounce (slider being dragged)
             if (!VIS_DAYS.includes(d) || d === visDay) return;
             visDay = d;
-            const l = visKey && visLayers[visKey];
-            if (l) { l.options.time = visDay; l.redraw(); }
-            syncVisBar();
+            syncVisBar();                                    // label follows at once; tiles load once it settles
+            clearTimeout(visTimer);
+            const go = () => { const l = visKey && visLayers[visKey]; if (l && l.options.time !== visDay) reloadVis(l); };
+            if (wait) visTimer = setTimeout(go, 250); else go();
         }
         (function visBar() {
             const bar = document.getElementById("vis-bar");
@@ -1156,7 +1225,7 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             bar.title = "Daily composite of the daytime passes (NASA GIBS)";
             document.getElementById("vis-prev").onclick = () => setVisDay(VIS_DAYS[VIS_DAYS.indexOf(visDay) - 1]);
             document.getElementById("vis-next").onclick = () => setVisDay(VIS_DAYS[VIS_DAYS.indexOf(visDay) + 1]);
-            document.getElementById("vis-range").addEventListener("input", e => setVisDay(VIS_DAYS[+e.target.value]));
+            document.getElementById("vis-range").addEventListener("input", e => setVisDay(VIS_DAYS[+e.target.value], true));
         })();
         // Also in the layer control (top right); picking one there switches off the others
         VIS.layers.forEach(v => {
@@ -1299,7 +1368,7 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                             spikethickness: 1, spikedash: "dash", spikecolor: "#555555" };
 
         // =====================================================================
-        // STATIONS PAGE: circles coloured by the max observation (variables with a colour
+        // STATIONS PAGE: circles coloured by an observation statistic (color_scales metric; variables with a colour
         // scale) or clustered drop markers; click = time series of obs + experiments
         // =====================================================================
         function initStations() {
@@ -1407,15 +1476,51 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             // ---- markers ----
             function binIndex(v, scale) {     // last lower edge <= value; "no data" = colors.length
                 if (v === null || v === undefined) return scale.colors.length;
+                if (scale.circular && v < scale.bounds[0]) return scale.colors.length - 1;   // wraps to the last bin
                 let i = 0;
                 while (i + 1 < scale.bounds.length && v >= scale.bounds[i + 1]) i++;
                 return i;
             }
+            // Value that colours a station: config color_scales.<variable>.metric, over the window
+            //   max | min | mean | sum | mode (most frequent bin; stored as that bin's lower bound)
+            // Variables without a colour scale keep the max (drop markers, tooltip only).
+            const METRIC_TXT = { max: "max obs.", min: "min obs.", mean: "mean obs.", sum: "total obs.", mode: "most frequent obs." };
+            const metricOf = v => (COLOR_SCALES[v] && COLOR_SCALES[v].metric) || "max";
+            function obsStat(st, v = activeVariable) {
+                const cache = (st._stat ||= {});
+                if (v in cache) return cache[v];
+                const e = st.d[v], k = e ? DATA.species[v].columns.indexOf("Observation") : -1;
+                const y = (k >= 0 && e.v[k] ? e.v[k] : []).filter(x => x !== null && x !== undefined);
+                if (!y.length) return (cache[v] = null);
+                const scale = COLOR_SCALES[v];
+                let r;
+                switch (metricOf(v)) {
+                    case "min":  r = Math.min(...y); break;
+                    case "mean": r = y.reduce((a, b) => a + b, 0) / y.length; break;
+                    case "sum":  r = y.reduce((a, b) => a + b, 0); break;
+                    case "mode": {
+                        if (!scale) { r = Math.max(...y); break; }
+                        const n = Array(scale.colors.length).fill(0);
+                        y.forEach(x => n[binIndex(x, scale)]++);
+                        const best = n.indexOf(Math.max(...n));         // ties: first bin
+                        r = scale.bounds[best];
+                        break;
+                    }
+                    default: r = Math.max(...y);
+                }
+                return (cache[v] = r);
+            }
+            // Bin label (legend; tooltip for 'mode')
+            function binLabel(i, scale) {
+                const b = scale.bounds, last = b.length - 1;
+                if (scale.circular) return i === last ? `${b[last]} – ${b[0]}` : `${b[i]} – ${b[i + 1]}`;
+                return i === last ? `≥ ${b[i]}` : i === 0 ? `< ${b[1]}` : `${b[i]} – ${b[i + 1]}`;
+            }
             const scaleColor = (v, scale) => { const i = binIndex(v, scale); return i === scale.colors.length ? NO_DATA_COLOR : scale.colors[i]; };
             const binVisible = {};            // per variable; last entry = "no data", hidden by default
             const binVis = v => (binVisible[v] ||= [...Array(COLOR_SCALES[v].colors.length).fill(true), false]);
-            const hasObs = st => st.obs_max[activeVariable] !== null && st.obs_max[activeVariable] !== undefined;
-            const stationShown = st => binVis(activeVariable)[binIndex(st.obs_max[activeVariable], COLOR_SCALES[activeVariable])];
+            const hasObs = st => obsStat(st) !== null;
+            const stationShown = st => binVis(activeVariable)[binIndex(obsStat(st), COLOR_SCALES[activeVariable])];
             function applyStationFilter() {
                 if (!colorMode) return;
                 Object.entries(stationMarkers).forEach(([k, m]) => {
@@ -1425,8 +1530,10 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 });
             }
             function stationTooltip(st) {
-                const mx = st.obs_max[activeVariable];
-                const val = mx === null || mx === undefined ? "no data" : `max obs. ${fmtVal(mx, activeVariable)}${unitOf(activeVariable)}`;
+                const mx = obsStat(st), m = metricOf(activeVariable), scale = COLOR_SCALES[activeVariable];
+                const val = mx === null ? "no data"
+                          : m === "mode" && scale ? `${METRIC_TXT.mode} ${binLabel(binIndex(mx, scale), scale)}${unitOf(activeVariable)}`
+                          : `${METRIC_TXT[m]} ${fmtVal(mx, activeVariable)}${unitOf(activeVariable)}`;
                 return `<b>${esc(st.name)}</b><br>${esc(activeVariable)}: ${val}`;
             }
             function clearStations() {
@@ -1449,7 +1556,7 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                     const marker = scale
                         ? L.circleMarker([st.lat, st.lon], {
                               renderer: canvasRenderer, radius: CFG.stations.marker_radius, color: "#111111", weight: 1,
-                              fillColor: scaleColor(st.obs_max[activeVariable], scale), fillOpacity: 0.95 })
+                              fillColor: scaleColor(obsStat(st), scale), fillOpacity: 0.95 })
                         : L.marker([st.lat, st.lon], { title: st.name });
                     marker.bindTooltip(() => stationTooltip(st));
                     marker.bindPopup(smartPopup(`<div class="plot-wrap"><div class="plot-box" data-sid="${esc(sid)}"></div>` +
@@ -1474,7 +1581,7 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             function recolorStations() {
                 const scale = COLOR_SCALES[activeVariable];
                 Object.entries(stationMarkers).forEach(([k, m]) => {
-                    if (m.setStyle) m.setStyle({ fillColor: scaleColor(S[k].obs_max[activeVariable], scale) });
+                    if (m.setStyle) m.setStyle({ fillColor: scaleColor(obsStat(S[k]), scale) });
                 });
                 applyStationFilter();
                 updateColorLegend();
@@ -1515,15 +1622,12 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 if (!colorLegend._map) colorLegend.addTo(map);
                 const b = scale.bounds, u = unitOf(activeVariable), vis = binVis(activeVariable);
                 const cnt = Array(scale.colors.length + 1).fill(0);
-                Object.keys(stationMarkers).forEach(k => cnt[binIndex(S[k].obs_max[activeVariable], scale)]++);
+                Object.keys(stationMarkers).forEach(k => cnt[binIndex(obsStat(S[k]), scale)]++);
                 const row = (i, color, lbl) =>
                     `<div class="row bin-row${vis[i] ? "" : " off"}" data-i="${i}" title="Click: show/hide · Double-click: only this one">` +
                     `<span class="sw" style="background:${color}"></span>${lbl}<span class="cnt">${cnt[i]}</span></div>`;
-                let h = `<b>${esc(activeVariable)} — max obs. (${CFG.windowHours} h)</b>`;
-                scale.colors.forEach((c, i) => {
-                    const lbl = i === b.length - 1 ? `≥ ${b[i]}` : i === 0 ? `< ${b[1]}` : `${b[i]} – ${b[i + 1]}`;
-                    h += row(i, c, lbl + u);
-                });
+                let h = `<b>${esc(activeVariable)} — ${METRIC_TXT[metricOf(activeVariable)]} (${CFG.windowHours} h)</b>`;
+                scale.colors.forEach((c, i) => h += row(i, c, binLabel(i, scale) + u));
                 h += row(scale.colors.length, NO_DATA_COLOR, "no data");
                 h += `<div class="hint">click: show/hide · double-click: only · <span class="show-all">show all</span></div>`;
                 colorLegend.getContainer().innerHTML = h;
