@@ -48,10 +48,11 @@ set_date_vars "${CDATE}"        # YYYYMMDD, YYYY, YY, MM, DD, HH, JJJ, CYCLE_DAT
 
 # ---- Settings for dashboard website ----
 _mm_default DASHBOARD_INCLUDE_HMS               true
-_mm_default DASHBOARD_INCLUDE_MODEL_AOD_LAYERS  false # enable model aod and bias layers
+_mm_default DASHBOARD_INCLUDE_MODEL_AOD_LAYERS  true # enable model aod and bias layers
 
 # ---- melodies-monet options ----
-_mm_default MELODIES_MONET_MAKE_PLOTS false # if true, the melodies-monet task will make spatial, line, timeseries PNG (more time consuming)
+_mm_default MELODIES_MONET_AIRNOW_DO_EPA_REGIONS false
+_mm_default MELODIES_MONET_MAKE_PLOTS true # if true, the melodies-monet task will make spatial, line, timeseries PNG (more time consuming)
                                  # set to false if you're only interested on producing the interactive website.
 
 # ---- Modules (load BEFORE set -x, or Lmod floods the log with trace lines) ----

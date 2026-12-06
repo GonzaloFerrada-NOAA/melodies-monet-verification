@@ -211,9 +211,14 @@ map:
   zoom: 5
   zoom_behavior: {snap: 0.25, delta: 0.5, wheel_px_per_level: 120}
   bounds: [[5, -180], [89, -10]]        # panning limit [[south, west], [north, east]]
+  # Default base map and overlays of each theme (the layer control, top right, changes them)
   themes:
-    dark:  {base: Satellite (Esri),   boundaries: true,  panel_bg: "#171717"}
-    light: {base: Topographic (Esri), boundaries: false, panel_bg: "#ebebeb"}
+    # boundaries: 'Boundaries & labels' check box on/off when the theme is set
+    dark:  {base: Satellite (Esri),   boundaries: true, panel_bg: "#171717"}
+    light: {base: Topographic (Esri), boundaries: true, panel_bg: "#ebebeb"}
+  # Base maps: radio buttons at the top of the layer control, with the VIIRS visible imagery
+  # (one at a time). light: true = light map -> region outlines, boundaries and labels drawn dark
+  # on it (yellow / light on the others)
   base_layers:
     - name: Satellite (Esri)
       url: https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}
@@ -223,18 +228,14 @@ map:
       url: https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}
       attribution: Tiles &copy; Esri
       max_zoom: 19
+      light: true
     - name: Light gray (Esri)
       url: https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}
       attribution: Tiles &copy; Esri
       max_zoom: 16
-    - name: OpenStreetMap
-      url: https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-      max_zoom: 19
-    - name: OpenTopoMap
-      url: https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png
-      attribution: '&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap (CC-BY-SA)'
-      max_zoom: 17
+      light: true
+  # Check box under the line of the layer control: country/state lines (counties when zoomed
+  # in) and place names, Esri (one layer: lines and names cannot be shown separately)
   boundaries:
     name: Boundaries & labels
     url: https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}
@@ -257,7 +258,7 @@ color_scales:
                "#FCAA5F", "#F5854E", "#E2553B", "#C21B26", "#9B1B47", "#AF527E", "#FFC0CB"]
     AOD bias:                   # model - satellite, symmetric around 0
       metric: 'mean'
-      bounds: [-0.6, -0.5, -0.4, -0.3, -0.2, -0.1, -0.1, -0.1, 0.1, 0.1, 0.1, 0.2, 0.3, 0.4, 0.5]
+      bounds: [-0.6, -0.5, -0.4, -0.3, -0.2, -0.15, -0.1, -0.05, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]
       colors: ["#040ED8", "#255AFF", "#4EA2FF", "#78CBFF", "#93E5FF", "#AAF3FF", "#CAFEFF", "#ECECEC", 
                "#FFFB3D", "#FFE000", "#FFAE00", "#FF6700", "#FF1500", "#DB0000", "#9E0000"]
     PM2.5:
@@ -282,19 +283,16 @@ color_scales:
                "#A7FA0A", "#F1DE22", "#FC9E18", "#F96019", "#E61F5C", "#F76DD6"]
     2-m dew-point:
       metric: 'mean'
-      bounds: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40]
-      colors: ["#E6E6FA", "#BBC3F0", "#5781F7", "#1692F5", "#23DDF5", "#2CCFA6", "#22E215",
-               "#A7FA0A", "#F1DE22", "#FC9E18", "#F96019", "#E61F5C", "#F76DD6"]
+      bounds: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 25]
+      colors: ["#9C5F3E", "#D7B394", "#F7E1B8", "#F3E170", "#F1E50B", "#B7D648", "#81B887", "#517DCB", "#7F7FDF", "#DDA0DD"]
     1-hr acc. precip.:
       metric: 'sum'
-      bounds: [0, 0.25, 0.5, 1, 2, 4, 6, 10, 15, 25]
-      colors: ["#FFFFFF", "#C7E9C0", "#A1D99B", "#74C476", "#31A354", "#006D2C",
-               "#FED976", "#FD8D3C", "#E31A1C", "#800026"]
+      bounds: [0, 0.1, 1, 2, 5, 10, 20, 50, 75, 100]
+      colors: ["#C9C9C9", "#ADD8E6", "#77B3D3", "#408DBF", "#0A68AC", "#FFD700", "#FFA500", "#DC143C", "#8B0000", "#8A2BE2"]
     Wind speed:
       metric: 'mean'
       bounds: [0, 0.25, 0.5, 1, 2, 4, 6, 10, 15, 25]
-      colors: ["#DDD1E7", "#B7D0E9", "#91CEEB", "#AFDE9D", "#E4F434", "#FFDC10", 
-               "#FF972F", "#FF6D56", "#FF9790", "#FFC0CB"]
+      colors: ["#C9CEEF", "#4E7DF8", "#0DB1F0", "#2EE2D8", "#24DC32", "#ABFA0D", "#F8C914", "#F98026", "#EC2E43", "#F76DD6"]
     Wind direction:
       metric: 'mode'
       circular: true            # below 22.5 deg -> last bin (337.5-22.5 = N)
@@ -303,7 +301,38 @@ color_scales:
     Visibility:
       metric: 'mean'
       bounds: [0, 1, 2, 4, 6, 8]
-      colors: ["#787878", "#939393", "#AEAEAE", "#C9C9C9", "#E4E4E4", "#FFFFFF"]
+      colors: ["#787878", "#96AFB7", "#A5CAD6", "#9DD4E8", "#92D1EA", "#87CEEB"]
+      # colors: ["#787878", "#939393", "#AEAEAE", "#C9C9C9", "#E4E4E4", "#FFFFFF"]
+
+# --------------------------------------------------------------------------
+# Regional charts (left panel "Plot region": CONUS | EPA Regions, station platforms only).
+# Outlines and the station -> region assignment come from the Natural Earth US states read
+# with cartopy from CARTOPY_DATA_DIR (tools/setup_offline_data.sh). If they cannot be read,
+# the website only offers "Per Station". AK and HI are not in any region (left out).
+# Chart: mean over the stations of the region at each time (missing values ignored; models
+# only where the station has an observation) + a shaded band (wind direction: vector mean).
+# --------------------------------------------------------------------------
+regions:
+  enabled: true
+  resolution: 50m                # Natural Earth: 10m | 50m | 110m
+  spread: iqr                    # band: iqr (25th-75th percentile) | std (mean +- 1 standard deviation)
+  band_opacity: 0.2
+  min_stations: 1                # fewer stations with a value at a time -> no point there
+  coast_buffer_deg: 0.05         # stations this close outside a region (coast) still count in it
+  simplify_deg: 0.02             # outline simplification on the map (smaller index.html)
+  line_width: 3
+  line_color: {dark: "#FFD700", light: "#1f2937"}    # on dark base maps (satellite, imagery) / light ones
+  epa:                           # region id: state postal codes (DC is part of R3)
+    R1: [ME, NH, VT, MA, CT, RI]
+    R2: [NY, NJ]
+    R3: [PA, WV, VA, MD, DE, DC]
+    R4: [KY, TN, NC, SC, GA, AL, MS, FL]
+    R5: [MN, WI, MI, IL, IN, OH]
+    R6: [NM, TX, OK, AR, LA]
+    R7: [NE, IA, KS, MO]
+    R8: [MT, WY, UT, CO, ND, SD]
+    R9: [CA, NV, AZ]
+    R10: [WA, OR, ID]
 
 # Station markers
 stations:

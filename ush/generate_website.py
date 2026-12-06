@@ -218,6 +218,138 @@ def scale_of(spec, where):
 
 
 # =========================================================================
+# 1b. REGIONS for the 'Plot region' choice of the station pages (CONUS, EPA Regions)
+#     Built from the Natural Earth US states read by cartopy (pre-downloaded by
+#     tools/setup_offline_data.sh into CARTOPY_DATA_DIR; compute nodes have no internet).
+#     Each station gets the id of the EPA region it lies in (CONUS = any region); the
+#     browser averages the stations of a region. The outlines (simplified) go in index.html.
+#     Alaska and Hawaii are left out (not in any region below).
+# =========================================================================
+EPA_DEFAULT = {
+    "R1": ["ME", "NH", "VT", "MA", "CT", "RI"],
+    "R2": ["NY", "NJ"],
+    "R3": ["PA", "WV", "VA", "MD", "DE", "DC"],
+    "R4": ["KY", "TN", "NC", "SC", "GA", "AL", "MS", "FL"],
+    "R5": ["MN", "WI", "MI", "IL", "IN", "OH"],
+    "R6": ["NM", "TX", "OK", "AR", "LA"],
+    "R7": ["NE", "IA", "KS", "MO"],
+    "R8": ["MT", "WY", "UT", "CO", "ND", "SD"],
+    "R9": ["CA", "NV", "AZ"],
+    "R10": ["WA", "OR", "ID"],
+}
+
+
+def round_coords(c, nd=3):
+    """Nested GeoJSON coordinates -> rounded lists (smaller index.html)."""
+    if len(c) and isinstance(c[0], (int, float, np.floating)):
+        return [round(float(c[0]), nd), round(float(c[1]), nd)]
+    return [round_coords(x, nd) for x in c]
+
+
+def ne_records(name, resolution="50m", category="cultural"):
+    """Records of a Natural Earth shapefile, through cartopy, from CARTOPY_DATA_DIR
+    (tools/setup_offline_data.sh downloads them there; compute nodes have no internet)."""
+    import cartopy
+    from cartopy.io import shapereader
+    ddir = os.environ.get("CARTOPY_DATA_DIR")
+    if ddir:
+        cartopy.config["pre_existing_data_dir"] = ddir
+        cartopy.config["data_dir"] = ddir
+    shp = shapereader.natural_earth(resolution=resolution, category=category, name=name)
+    return shapereader.Reader(shp).records()
+
+
+def load_regions():
+    """-> (settings for the website, function (lat, lon) -> region id or None), or (None, None)."""
+    rc = cfg.get("regions") or {}
+    if rc.get("enabled", True) is False:
+        print("Regions: disabled in the config")
+        return None, None
+    epa = {str(k): [str(s).upper() for s in v] for k, v in (rc.get("epa") or EPA_DEFAULT).items()}
+    spread = str(rc.get("spread", "iqr")).lower()
+    if spread not in ("iqr", "std"):
+        sys.exit("regions.spread: iqr | std")
+    try:
+        from shapely.geometry import MultiPolygon, Point, Polygon, mapping
+        from shapely.ops import unary_union
+        from shapely.prepared import prep
+        states = {}                                        # postal code -> geometry
+        for rec in ne_records("admin_1_states_provinces_lakes", str(rc.get("resolution", "50m"))):
+            a = {k.lower(): v for k, v in rec.attributes.items()}
+            if str(a.get("adm0_a3", "")).upper() != "USA" or rec.geometry is None:
+                continue
+            code = str(a.get("postal") or str(a.get("iso_3166_2", ""))[-2:]).upper()
+            states[code] = unary_union([states[code], rec.geometry]) if code in states else rec.geometry
+    except Exception as e:                                 # no cartopy/shapely, or shapefile not found
+        print(f"WARNING: regions not available ({type(e).__name__}: {e}); 'Plot region' offers 'Per station' only")
+        return None, None
+
+    tol = float(rc.get("simplify_deg", 0.02))
+    min_area = float(rc.get("min_area_deg2", 0.01))        # drop small islands from the outlines
+
+    def outline(g):
+        """Simplified polygons without holes (lakes) or tiny islands -> GeoJSON geometry."""
+        s = g.simplify(tol, preserve_topology=True)
+        polys = [Polygon(p.exterior) for p in getattr(s, "geoms", [s]) if isinstance(p, Polygon)]
+        keep = [p for p in polys if p.area >= min_area] or polys
+        m = mapping(keep[0] if len(keep) == 1 else MultiPolygon(keep))
+        return {"type": m["type"], "coordinates": round_coords(m["coordinates"])}
+
+    def label_point(g):                                    # inside the largest polygon
+        p = max(getattr(g, "geoms", [g]), key=lambda x: x.area).representative_point()
+        return [round(p.y, 2), round(p.x, 2)]
+
+    epa_out, geoms, missing = [], [], []
+    for rid, codes in epa.items():
+        missing += [c for c in codes if c not in states]
+        parts = [states[c] for c in codes if c in states]
+        if not parts:
+            continue
+        g = unary_union(parts)
+        geoms.append((rid, g))
+        num = re.sub(r"\D", "", rid)
+        epa_out.append({"id": rid, "short": rid, "name": f"EPA Region {num}" if num else rid,
+                        "states": codes, "center": label_point(g), "geometry": outline(g)})
+    if missing:
+        print(f"WARNING: regions: states not found in Natural Earth: {', '.join(missing)}")
+    if not geoms:
+        print("WARNING: regions: no region could be built")
+        return None, None
+    conus = unary_union([g for _, g in geoms])
+    line = rc.get("line_color") or {}
+    out = {"conus": {"id": "CONUS", "short": "CONUS", "name": "CONUS", "states": [c for v in epa.values() for c in v],
+                     "center": label_point(conus), "geometry": outline(conus)},
+           "epa": epa_out, "spread": spread,
+           "bandOpacity": float(rc.get("band_opacity", 0.2)), "minStations": int(rc.get("min_stations", 1)),
+           "line": {"dark": line.get("dark", "#ffd700"), "light": line.get("light", "#1f2937")},   # per base map
+           "weight": float(rc.get("line_width", 3))}
+
+    # Station -> region: inside the (full resolution) region, else within coast_buffer_deg of
+    # it (coastal sites just off the Natural Earth coastline)
+    buf = float(rc.get("coast_buffer_deg", 0.05))
+    exact = [(rid, prep(g)) for rid, g in geoms]
+    near = [(rid, prep(g.buffer(buf))) for rid, g in geoms] if buf > 0 else []
+    cache = {}
+
+    def region_of(lat, lon):
+        lon = (float(lon) + 180) % 360 - 180
+        key = (round(float(lat), 4), round(lon, 4))
+        if key not in cache:
+            p = Point(lon, float(lat))
+            cache[key] = (next((rid for rid, g in exact if g.contains(p)), None)
+                          or next((rid for rid, g in near if g.contains(p)), None))
+        return cache[key]
+
+    kb = len(json.dumps(out)) / 1024
+    print(f"Regions: CONUS + {len(epa_out)} EPA regions from Natural Earth {rc.get('resolution', '50m')} "
+          f"({kb:.0f} KB of outlines in index.html)")
+    return out, region_of
+
+
+REGIONS, REGION_OF = load_regions()
+
+
+# =========================================================================
 # 2. STATION PAGES: MELODIES-MONET paired netCDF
 #    <OUTPUT_DIR>/<platform>/<species>_<CDATE>_<platform>_<exp>.nc4, one per species and
 #    experiment, dims (time, x): x = siteid; latitude/longitude(/site)(x); the observation
@@ -267,7 +399,8 @@ def platform_payload(stations):
     """Compact data for one platform.
 
     species:  {sp: {columns: [...], time: [...], avail: [...]}} -> column order + shared time axis
-    stations: {id: {name, lat, lon, obs_max: {sp: max}, d: {sp: {v: [[col0], [col1], ...], t?: [...]}}}}
+    stations: {id: {name, lat, lon, r?, obs_max: {sp: max}, d: {sp: {v: [[col0], [col1], ...], t?: [...]}}}}
+    r = EPA region id of the station (left out when outside every region).
     A station only carries its own 't' when its time axis differs from the shared one.
     """
     species_meta = {}
@@ -285,6 +418,8 @@ def platform_payload(stations):
     out = {}
     for sid, st in stations.items():
         e = {"name": st["name"], "lat": st["lat"], "lon": st["lon"], "obs_max": {}, "d": {}}
+        if st.get("r"):
+            e["r"] = st["r"]                            # EPA region (regional plots)
         for sp, d in st["data"].items():
             entry = {"v": [d["series"].get(c) for c in species_meta[sp]["columns"]]}
             if d["time"] != species_meta[sp]["time"]:
@@ -351,7 +486,10 @@ def build_stations(page, pc):
                 no_model += 1
                 continue
             cols = {"Observation": obs[:, j], **{e: mods[e][:, j] for e in order}}
-            st = db.setdefault(s, {"name": nm, "lat": round(float(la), 4), "lon": round(float(lo), 4), "data": {}})
+            st = db.get(s)
+            if st is None:                         # region id (EPA) for the regional plots; None = outside
+                st = db[s] = {"name": nm, "lat": round(float(la), 4), "lon": round(float(lo), 4), "data": {},
+                              "r": REGION_OF(la, lo) if REGION_OF else None}
             st["data"][sp] = {"time": tstr, "series": {k: [rnd(x, nd) for x in v] for k, v in cols.items()}}
 
     payload = platform_payload(db)
@@ -359,6 +497,10 @@ def build_stations(page, pc):
     available = [v for v in species if any(st["obs_max"].get(v) is not None for st in payload["stations"].values())]
     exp_avail = {v: [c for c in payload["species"][v]["avail"] if c != "Observation"] for v in species}
     print(f"{page}: {len(payload['stations'])} stations; species with observations: {', '.join(available) or 'none'}")
+    if REGION_OF:
+        nreg = Counter(st["r"] for st in payload["stations"].values() if st.get("r"))
+        print(f"{page}: {sum(nreg.values())} stations in CONUS; per EPA region: "
+              + ", ".join(f"{r['id']} {nreg.get(r['id'], 0)}" for r in REGIONS["epa"]))
     if no_model:
         print(f"{page}: {no_model} station/variable pair(s) dropped (no model data at the station)")
     return payload, {"species": species, "available": available, "expAvail": exp_avail}
@@ -814,6 +956,7 @@ def settings():
         "observation": OBSERVATION,
         "aodDisplay": AOD_DISPLAY, "aodSnapshot": AOD_SNAPSHOT, "visible": VISIBLE,
         "aod": aod, "bias": bias,
+        "regions": REGIONS,                          # None: 'Plot region' offers 'Per station' only
         "pages": {p: {k: pc[k] for k in keep if k in pc} for p, pc in PAGES.items()},
         "refs": {r: {k: rc[k] for k in keep if k in rc} for r, rc in REFS.items()},
     }
@@ -868,7 +1011,7 @@ def write_index():
 #                      experiments: "multi" | "single" | "none", avail: {variable: [experiment ids]}}
 #                     {src: "mmv-page", type: "view", center, zoom}      (map moved)
 #      index -> page  {src: "mmv-index", state: {theme, variable, traces: {id: {visible, color,
-#                      style}}, single}}
+#                      style}}, single, plotType: ts | scatter, plotRegion: station | conus | epa}}
 #    URL hash: #v=lat,lon,zoom&t=dark|light (start view and theme, set by index.html)
 # =========================================================================
 PAGE_TEMPLATE = r"""<!DOCTYPE html>
@@ -922,6 +1065,16 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         .plot-legend .lg-row svg { flex: none; }
         .plot-legend .lg-row:hover { background: #e5e7eb; }
         .plot-legend .off { opacity: 0.35; text-decoration: line-through; }
+        .plot-legend .lg-stat { display: block; color: #6b7280; font-size: 10px; white-space: normal; }   /* scatter: N, MB, RMSE, R */
+        .plot-legend .lg-opt { display: flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer;
+                               padding: 2px 3px 6px; margin-bottom: 6px; border-bottom: 1px solid #e2e2e2; }
+        .plot-legend .lg-opt input { width: 14px; height: 14px; accent-color: #0284c7; cursor: pointer; }
+        .plot-legend .lg-drop { margin: -4px 0 6px; }
+        /* Region labels (Plot region = EPA Regions) */
+        .region-lbl { background: none; border: none; pointer-events: none; }
+        .region-lbl span { display: inline-block; transform: translate(-50%, -50%); font-size: 15px; font-weight: 800;
+                           color: var(--region-color, #ffd700); white-space: nowrap; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+        body.light-base .region-lbl span { text-shadow: 0 0 3px #fff, 0 0 3px #fff; }   /* light base maps */
         .plot-legend .hint { color: #6b7280; margin-top: 6px; white-space: normal; }
         @media (max-width: 1100px) {
             .plot-wrap { flex-direction: column; }
@@ -982,6 +1135,21 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                    padding: 6px 12px; border-radius: 10px; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.4); }
         #vis-bar[hidden] { display: none; }
         body.vis-on #status { top: 56px; }                 /* below the imagery day bar */
+        /* Custom region: instructions while drawing (cursor: crosshair) */
+        .leaflet-container.drawing { cursor: crosshair; }
+        #draw-help { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1001;
+                     width: max-content; max-width: min(520px, calc(100% - 120px)); background: var(--legend-bg);
+                     color: var(--legend-fg); padding: 10px 14px; border-radius: 10px; font-size: 13px; line-height: 1.45;
+                     box-shadow: 0 2px 8px rgba(0,0,0,0.4); }
+        #draw-help[hidden] { display: none !important; }
+        body.vis-on #draw-help { top: 56px; }
+        #draw-help .ttl { font-size: 14px; }
+        #draw-help ul { margin: 4px 0 8px; padding-left: 18px; }
+        #draw-help kbd { font-size: 11px; padding: 0 4px; border: 1px solid var(--btn-border); border-radius: 3px; background: var(--btn-bg); }
+        #draw-help .btns { display: flex; align-items: center; gap: 6px; }
+        #draw-help .btns .cnt { margin: 0 auto 0 0; padding: 0; }
+        #draw-help .ts-btn { font-size: 12px; padding: 3px 10px; min-width: 0; }
+        #draw-help.compact { padding: 6px 8px 6px 14px; display: flex; align-items: center; gap: 8px; }
         #vis-bar .ts-btn { padding: 2px 9px; min-width: 0; font-size: 13px; }
         #vis-name { font-weight: 700; white-space: nowrap; }
         #vis-range { width: 160px; accent-color: #9ca3af; }
@@ -1043,6 +1211,8 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
 </head>
 <body>
     <div id="map"></div><div id="status"></div><div id="aod-hover"></div>
+    <!-- Plot region = Custom: drawing instructions / Redraw bar, top centre -->
+    <div id="draw-help" hidden></div>
     <!-- Day of the VIIRS visible imagery (daily composites), top centre -->
     <div id="vis-bar" hidden>
         <span id="vis-name"></span>
@@ -1115,17 +1285,21 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         let activeVariable = CFG.defaultVariable;                  // null = none (stations hidden)
         const expsWith = v => (CFG.expAvail && CFG.expAvail[v]) || [];
         let singleExp = expsWith(activeVariable)[0] || (CFG.experiments[0] && CFG.experiments[0].id) || null;   // bias pages
-        const HOOK = { variable() {}, traces() {}, single() {} };  // set by the module of this page kind
+        // Station pages: chart kind (ts | scatter) and what a click plots (station | conus | epa)
+        let plotType = INIT.plotType || "ts", plotRegion = INIT.plotRegion || "station";
+        const HOOK = { variable() {}, traces() {}, single() {}, plot() {}, theme() {} };  // set by the module of this page kind
 
         // ======================= MAP =======================
-        const hashGet = k => INIT[k];                       // start view, theme, imagery
+        const hashGet = k => INIT[k];                       // start view, theme, imagery, layers
         const hv = (hashGet("v") || "").split(",").map(Number);
-        const baseLayers = {};
+        // Base maps: one at a time, together with the VIIRS visible imagery (radio buttons at the
+        // top of the layer control). 'light: true' (config) marks light base maps: region outlines,
+        // the region outlines are drawn dark on them, yellow on the others.
+        const baseLayers = {}, LIGHT_BASE = {};
         CFG.map.base_layers.forEach(b => {
             baseLayers[b.name] = L.tileLayer(b.url, { attribution: b.attribution, maxZoom: b.max_zoom || 19 });
+            LIGHT_BASE[b.name] = !!b.light;
         });
-        const bnd = CFG.map.boundaries;
-        const boundaries = L.tileLayer(bnd.url, { attribution: bnd.attribution, pane: "overlayPane" });
         // Panning limited to config map.bounds; the minimum zoom keeps the view inside them.
         const mapBounds = CFG.map.bounds ? L.latLngBounds(CFG.map.bounds) : null;
         const ZC = CFG.map.zoom_behavior || {};
@@ -1146,15 +1320,25 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             const c = map.getCenter();
             post({ type: "view", center: [+c.lat.toFixed(4), +c.lng.toFixed(4)], zoom: +map.getZoom().toFixed(2) });
         });
-        const layerControl = L.control.layers(baseLayers, { [bnd.name]: boundaries }, { position: "topright" }).addTo(map);
+        const layerControl = L.control.layers({}, {}, { position: "topright" }).addTo(map);
+        Object.entries(baseLayers).forEach(([n, l]) => layerControl.addBaseLayer(l, n));
 
-        // ---- dark / light theme: legend colours + base map (config map.themes) ----
+        // ---- Boundaries & labels (Esri, config map.boundaries): one check box under the line of the
+        // layer control; detail follows the zoom (counties when zoomed in) ----
+        const lblPane = map.createPane("lblPane");
+        lblPane.style.zIndex = 455;                          // above the region outlines
+        lblPane.style.pointerEvents = "none";
+        const EB = CFG.map.boundaries || {};
+        const esriBnd = EB.url ? L.tileLayer(EB.url, { pane: "lblPane", maxZoom: 19, attribution: EB.attribution || "Boundaries &copy; Esri" }) : null;
+        if (esriBnd) layerControl.addOverlay(esriBnd, EB.name || "Boundaries & labels");
+
+        // ---- dark / light theme: legend colours + default base map and overlays (config map.themes) ----
         const THEMES = CFG.map.themes;
         let theme = hashGet("t");
         if (!EMBEDDED && !theme) try { theme = localStorage.getItem("verif-theme"); } catch (e) {}
-        // ---- VIIRS visible imagery (NASA GIBS, daily true colour), one at a time ----
+        // ---- VIIRS visible imagery (NASA GIBS, daily true colour): an alternative to the base maps ----
         // In its own pane at the very back (below the AOD fields, boundaries, stations and fires).
-        // While one is on, the base map is off and the map background is dark gray.
+        // While one is on, there is no base map and the map background is dark gray.
         const VIS = CFG.visible;
         const visPane = map.createPane("visPane");
         visPane.style.zIndex = 150;                          // base map tiles: 200, AOD: 250, markers: 400+
@@ -1169,31 +1353,38 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             if (t + 12 * 3600000 < visEnd || !VIS_DAYS.length) VIS_DAYS.push(isoDay(t));
         let visDay = VIS_DAYS.includes(CFG.cycle.slice(0, 10)) ? CFG.cycle.slice(0, 10) : VIS_DAYS[0];
         const visLayers = {};                                // id -> tile layer
-        let visKey = null, visSyncing = false;
         VIS.layers.forEach(v => {
             visLayers[v.id] = L.tileLayer(VIS.url, { layer: v.layer, time: visDay, pane: "visPane", tileSize: 256,
                 maxNativeZoom: VIS.maxNativeZoom, maxZoom: 19, attribution: VIS.attribution, errorTileUrl: TRANSPARENT });
+            layerControl.addBaseLayer(visLayers[v.id], `VIIRS visible · ${v.label}`);
         });
+
+        // ---- what is on the map: base map OR imagery, + Esri boundaries & labels ----
+        let visKey = null, baseName = null, esriOn = false;
+        let layerSync = false;                               // our own changes: ignore the control's events
+        const baseIsLight = () => !visKey && !!LIGHT_BASE[baseName];
         // New day: remove + add the tile layer (full reset of its tile levels, like zooming out
         // and in). redraw() alone, called repeatedly while dragging the day slider, could leave
         // tiles drawn at the wrong place (another region, or a low-zoom world image).
         function reloadVis(l) {
-            const was = visSyncing;
-            visSyncing = true;                               // not a user toggle in the layer control
+            const was = layerSync;
+            layerSync = true;
             l.options.time = visDay;
             if (map.hasLayer(l)) map.removeLayer(l);
             map.addLayer(l);
-            visSyncing = was;
+            layerSync = was;
         }
-        function setVisible(key) {                          // key = id or null
-            visKey = visLayers[key] ? key : null;
-            visSyncing = true;
+        const putLayer = (l, on) => { if (on && !map.hasLayer(l)) map.addLayer(l); else if (!on && map.hasLayer(l)) map.removeLayer(l); };
+        function applyLayers() {
+            layerSync = true;
+            Object.entries(baseLayers).forEach(([n, l]) => putLayer(l, !visKey && n === baseName));
             Object.entries(visLayers).forEach(([id, l]) => {
                 if (id === visKey) { if (!map.hasLayer(l) || l.options.time !== visDay) reloadVis(l); }
-                else if (map.hasLayer(l)) map.removeLayer(l);
+                else putLayer(l, false);
             });
-            visSyncing = false;
-            applyTheme(theme);
+            if (esriBnd) putLayer(esriBnd, esriOn);
+            layerSync = false;
+            map.getContainer().style.background = visKey ? VIS.background : "";
             const bar = document.getElementById("vis-bar");
             bar.hidden = !visKey;
             document.body.classList.toggle("vis-on", !!visKey);
@@ -1201,6 +1392,18 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 document.getElementById("vis-name").textContent = `${VIS.layers.find(v => v.id === visKey).label} VIIRS visible`;
                 syncVisBar();
             }
+            // colours that follow the base map (light base maps: dark region outlines)
+            const light = baseIsLight();
+            document.body.classList.toggle("light-base", light);
+            HOOK.theme();                                    // e.g. region outline colour
+        }
+        const postLayers = () => post({ type: "layers", layers: { base: baseName, esri: esriOn } });
+        const bndForImagery = () => { esriOn = true; };      // imagery switched on: boundaries on (can be unchecked)
+        function setVisible(key) {                          // key = imagery id or null (index.html / start)
+            const was = visKey;
+            visKey = visLayers[key] ? key : null;
+            if (visKey && !was) bndForImagery();
+            applyLayers();
         }
         function syncVisBar() {
             const i = VIS_DAYS.indexOf(visDay), rng = document.getElementById("vis-range");
@@ -1227,37 +1430,41 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
             document.getElementById("vis-next").onclick = () => setVisDay(VIS_DAYS[VIS_DAYS.indexOf(visDay) + 1]);
             document.getElementById("vis-range").addEventListener("input", e => setVisDay(VIS_DAYS[+e.target.value], true));
         })();
-        // Also in the layer control (top right); picking one there switches off the others
-        VIS.layers.forEach(v => {
-            const l = visLayers[v.id];
-            layerControl.addOverlay(l, `${v.label} VIIRS visible`);
-            l.on("add remove", e => {
-                if (visSyncing) return;
-                const key = e.type === "add" ? v.id : (visKey === v.id ? null : visKey);
-                setVisible(key);
-                post({ type: "visible", key: visKey });
-                visChanged();
-            });
+        // Picked in the layer control (Leaflet also fires these for our own changes: layerSync)
+        map.on("baselayerchange", e => {
+            if (layerSync) return;
+            const id = Object.keys(visLayers).find(k => visLayers[k] === e.layer) || null;
+            const was = visKey;
+            if (id) { if (!was) bndForImagery(); visKey = id; }
+            else { visKey = null; baseName = e.name; }
+            applyLayers();
+            postLayers();
+            if (visKey !== was) { post({ type: "visible", key: visKey }); visChanged(); }
+        });
+        map.on("overlayadd overlayremove", e => {
+            if (layerSync || !esriBnd || e.layer !== esriBnd) return;
+            esriOn = e.type === "overlayadd";
+            postLayers();
         });
 
-        function applyTheme(t) {
+        // Theme: its default base map and overlays (config map.themes); the imagery stays
+        function applyTheme(t, keep) {
             theme = THEMES[t] ? t : "dark";
             const th = THEMES[theme];
             document.body.classList.toggle("light", theme === "light");
-            Object.values(baseLayers).forEach(l => map.removeLayer(l));
-            if (visKey) {                                    // imagery on: no base map, gray background, boundaries on
-                map.getContainer().style.background = VIS.background;
-                map.addLayer(boundaries);
-                return;
+            if (!keep) {
+                baseName = baseLayers[th.base] ? th.base : Object.keys(baseLayers)[0];
+                esriOn = th.boundaries ?? true;
             }
-            map.getContainer().style.background = "";
-            map.addLayer(baseLayers[th.base] || Object.values(baseLayers)[0]);
-            if (th.boundaries) map.addLayer(boundaries); else map.removeLayer(boundaries);
+            applyLayers();
         }
-        // Imagery at start: #vis=<id> from index.html ("" = none); on its own: config visible_imagery.start
-        const visHash = hashGet("vis");
-        visKey = visLayers[visHash !== undefined ? visHash : VIS.start] ? (visHash !== undefined ? visHash : VIS.start) : null;
-        setVisible(visKey);
+        // Start: theme + the layers chosen on the page shown before (index.html), else the theme defaults;
+        // imagery: from index.html ("" = none); on its own: config visible_imagery.start
+        const ML = hashGet("ml");
+        if (ML && baseLayers[ML.base]) { baseName = ML.base; esriOn = !!ML.esri; }
+        const visHash = hashGet("vis"), vis0 = visHash !== undefined ? visHash : VIS.start;
+        visKey = visLayers[vis0] ? vis0 : null;
+        applyTheme(theme, !!(ML && baseLayers[ML.base]));
         // index.html shows this page once its map has painted (or after 2.5 s at most)
         let painted = false;
         const sendPainted = () => { if (!painted) { painted = true; post({ type: "painted" }); } };
@@ -1302,16 +1509,22 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         // ======================= CHART HELPERS =======================
         function downloadCSV(gd) {         // toolbar button: plotted values as CSV
             const meta = gd._csv || {};
-            const traces = gd.data.filter(t => t.visible !== "legendonly");
-            const times = [...new Set(traces.flatMap(t => t.x))].sort();
-            const lookup = traces.map(t => new Map(t.x.map((x, i) => [x, meta.blankY ? null : t.y[i]])));
             const q = s => (/[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
             const lines = (meta.header || []).map(h => "# " + h);
-            lines.push(["time_utc", ...traces.map(t => q(t.name))].join(","));
-            times.forEach(x => {
-                const vals = lookup.map(m => { const v = m.get(x); return v === null || v === undefined ? "" : v; });
-                if (meta.blankY || vals.some(v => v !== "")) lines.push([x, ...vals].join(","));
-            });
+            if (meta.table) {               // station / region charts: the time series behind the chart
+                const T = meta.table();
+                lines.push(T.cols.map(q).join(","));
+                T.rows.forEach(r => lines.push(r.map(v => (v === null || v === undefined ? "" : typeof v === "string" ? q(v) : v)).join(",")));
+            } else {
+                const traces = gd.data.filter(t => t.visible !== "legendonly");
+                const times = [...new Set(traces.flatMap(t => t.x))].sort();
+                const lookup = traces.map(t => new Map(t.x.map((x, i) => [x, meta.blankY ? null : t.y[i]])));
+                lines.push(["time_utc", ...traces.map(t => q(t.name))].join(","));
+                times.forEach(x => {
+                    const vals = lookup.map(m => { const v = m.get(x); return v === null || v === undefined ? "" : v; });
+                    if (meta.blankY || vals.some(v => v !== "")) lines.push([x, ...vals].join(","));
+                });
+            }
             const a = document.createElement("a");
             a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
             a.download = (meta.filename || "data") + ".csv";
@@ -1353,16 +1566,17 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         // stations.gap_minutes (hourly data); an experiment with output every N h gets
         // (N - 1) * 60 + gap_minutes.
         const GAP_MIN = CFG.stations.gap_minutes ?? 65;
-        function curve(x0, y0, everyH) {
-            const maxMs = ((everyH - 1) * 60 + GAP_MIN) * 60000, x = [], y = [];
+        // extra: arrays aligned with y0 (e.g. band limits), returned aligned with x, y as ex[k]
+        function curve(x0, y0, everyH, extra = []) {
+            const maxMs = ((everyH - 1) * 60 + GAP_MIN) * 60000, x = [], y = [], ex = extra.map(() => []);
             let prev = null;
             for (let i = 0; i < x0.length; i++) {
                 if (y0[i] === null || y0[i] === undefined) continue;
-                if (prev !== null && tms(x0[i]) - tms(prev) > maxMs) { x.push(tPlus1(prev)); y.push(null); }
-                x.push(x0[i]); y.push(y0[i]);
+                if (prev !== null && tms(x0[i]) - tms(prev) > maxMs) { x.push(tPlus1(prev)); y.push(null); ex.forEach(a => a.push(null)); }
+                x.push(x0[i]); y.push(y0[i]); ex.forEach((a, k) => a.push(extra[k][i] ?? null));
                 prev = x0[i];
             }
-            return { x, y };
+            return { x, y, ex };
         }
         const spikeAxis = { showspikes: true, spikemode: "across", spikesnap: "cursor",
                             spikethickness: 1, spikedash: "dash", spikecolor: "#555555" };
@@ -1374,10 +1588,277 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
         function initStations() {
             const S = DATA.stations;
             const NO_DATA_COLOR = CFG.stations.no_data_color;
+            const REG = CFG.regions;                   // null: no region outlines in this website
             const markerCluster = L.markerClusterGroup().addTo(map);
             const stationLayer = L.layerGroup().addTo(map);
             let stationMarkers = {}, colorMode = false, openStationKey = null;
+            let openRegion = null;                     // {R, p}: region whose chart is open, and its popup
             let hiddenTraces = new Set();          // curves hidden in the chart legend panel
+            let logScale = false;                  // scatter charts: log axes (option in the legend panel)
+            // Regional plots need stations tagged with their EPA region (data built by this version)
+            const hasRegions = !!REG && Object.values(S).some(st => st.r);
+            const regionMode = () => plotRegion === "custom" || (plotRegion !== "station" && hasRegions);
+
+            // ---- values behind a chart: {x0: times, vals: {column: {y, lo?, hi?, n?}}} ----
+            function stationVals(st, v) {
+                const e = st.d[v], vals = {};
+                DATA.species[v].columns.forEach((c, k) => { if (e.v[k]) vals[c] = { y: e.v[k] }; });
+                return { x0: e.t || DATA.species[v].time, vals };
+            }
+            // Region: at each time, mean over the stations of the region with a value (NaNs ignored);
+            // band = 25th-75th percentile (regions.spread: iqr) or mean +- 1 standard deviation (std).
+            // Models count only where the station has an observation at that time (paired, as in the
+            // verification); the observation uses every station with a value. Directions (circular
+            // colour scale): vector mean, no band.
+            const SPREAD = REG && REG.spread === "std" ? "std" : "iqr";
+            const SPREAD_TXT = { iqr: "25th–75th percentile", std: "mean ± 1 standard deviation" };
+            const BAND_OP = REG ? REG.bandOpacity : 0.2;
+            const quant = (s, p) => { const h = (s.length - 1) * p, i = Math.floor(h);
+                                      return i + 1 < s.length ? s[i] + (h - i) * (s[i + 1] - s[i]) : s[i]; };
+            const regionMembers = R => R.members || Object.keys(S).filter(k => S[k].r && (R.id === "CONUS" || S[k].r === R.id));
+            const regionCache = {};
+            function regionVals(R, v) {
+                const ck = `${R.id}|${v}`;
+                if (regionCache[ck]) return regionCache[ck];
+                const T = DATA.species[v].time, cols = DATA.species[v].columns, ko = cols.indexOf("Observation");
+                const tix = new Map(T.map((t, i) => [t, i]));
+                const circ = !!(COLOR_SCALES[v] && COLOR_SCALES[v].circular);
+                const nd = decOf(v) + 1, rd = x => (x === null ? null : +x.toFixed(nd));
+                const bins = cols.map(() => T.map(() => []));          // [column][time] -> station values
+                let nst = 0;
+                regionMembers(R).forEach(sid => {
+                    const e = S[sid].d[v];
+                    if (!e) return;
+                    nst++;
+                    const obs = ko >= 0 ? e.v[ko] : null;
+                    (e.t || T).forEach((t, j) => {
+                        const i = e.t ? tix.get(t) : j;
+                        if (i === undefined) return;
+                        const hasObs = !!obs && obs[j] !== null && obs[j] !== undefined;
+                        cols.forEach((c, k) => {
+                            const a = e.v[k], x = a ? a[j] : null;
+                            if (x === null || x === undefined || (k !== ko && !hasObs)) return;
+                            bins[k][i].push(x);
+                        });
+                    });
+                });
+                const minN = Math.max(1, (REG && REG.minStations) || 1), vals = {};
+                cols.forEach((c, k) => {
+                    const y = [], lo = [], hi = [], n = [];
+                    bins[k].forEach(b => {
+                        n.push(b.length);
+                        let m = null, l = null, h = null;
+                        if (b.length >= minN && circ) {
+                            let ss = 0, cc = 0;
+                            b.forEach(d => { ss += Math.sin(d * Math.PI / 180); cc += Math.cos(d * Math.PI / 180); });
+                            m = (Math.atan2(ss, cc) * 180 / Math.PI + 360) % 360;
+                        } else if (b.length >= minN) {
+                            m = b.reduce((a, x) => a + x, 0) / b.length;
+                            if (b.length > 1 && SPREAD === "std") {
+                                const sd = Math.sqrt(b.reduce((a, x) => a + (x - m) ** 2, 0) / (b.length - 1));
+                                l = m - sd; h = m + sd;
+                            } else if (b.length > 1) {
+                                const s = [...b].sort((p, q) => p - q);
+                                l = quant(s, 0.25); h = quant(s, 0.75);
+                            }
+                        }
+                        y.push(rd(m)); lo.push(rd(l)); hi.push(rd(h));
+                    });
+                    if (y.some(x => x !== null)) vals[c] = { y, lo, hi, n };
+                });
+                return (regionCache[ck] = { x0: T, vals, nst, circ });
+            }
+            // Region scatter: every (station, hour) with both an observation and a model value
+            const pairCache = {};
+            function regionPairs(R, v) {
+                const ck = `${R.id}|${v}`;
+                if (pairCache[ck]) return pairCache[ck];
+                const cols = DATA.species[v].columns, ko = cols.indexOf("Observation"), out = {};
+                regionMembers(R).forEach(sid => {
+                    const st = S[sid], e = st.d[v], obs = e && ko >= 0 ? e.v[ko] : null;
+                    if (!obs) return;
+                    const tt = e.t || DATA.species[v].time;
+                    cols.forEach((c, k) => {
+                        const a = e.v[k];
+                        if (k === ko || !a) return;
+                        const P = (out[c] ||= { x: [], y: [], t: [] });
+                        a.forEach((mv, j) => {
+                            const ov = obs[j];
+                            if (mv === null || mv === undefined || ov === null || ov === undefined) return;
+                            P.x.push(ov); P.y.push(mv); P.t.push(`${tt[j]} UTC · ${esc(st.name)}`);
+                        });
+                    });
+                });
+                return (pairCache[ck] = out);
+            }
+            function regionPairsTable(R, v, its) {    // CSV of a region scatter: one row per station and hour
+                const cols = DATA.species[v].columns, ko = cols.indexOf("Observation");
+                const ex = its.filter(it => !it.isObs && cols.includes(it.id)).map(it => [it.name, cols.indexOf(it.id)]);
+                const rows = [];
+                regionMembers(R).forEach(sid => {
+                    const st = S[sid], e = st.d[v], obs = e && ko >= 0 ? e.v[ko] : null;
+                    if (!obs) return;
+                    (e.t || DATA.species[v].time).forEach((t, j) => {
+                        if (obs[j] === null || obs[j] === undefined) return;
+                        const m = ex.map(([, k]) => (e.v[k] ? e.v[k][j] ?? null : null));
+                        if (m.some(x => x !== null)) rows.push([t, sid, st.name, obs[j], ...m]);
+                    });
+                });
+                return { cols: ["time_utc", "station_id", "station_name", "Observation", ...ex.map(([n]) => n)], rows };
+            }
+            function pairStats(o, m) {            // scatter: N, mean bias, RMSE, Pearson R
+                const n = o.length, mo = o.reduce((a, x) => a + x, 0) / n, mm = m.reduce((a, x) => a + x, 0) / n;
+                let sxy = 0, sxx = 0, syy = 0, se = 0;
+                for (let i = 0; i < n; i++) {
+                    const a = o[i] - mo, b = m[i] - mm;
+                    sxy += a * b; sxx += a * a; syy += b * b; se += (m[i] - o[i]) ** 2;
+                }
+                return { n, mb: mm - mo, rmse: Math.sqrt(se / n), r: sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null };
+            }
+            function tableOf(M, its) {            // CSV: the time series of the curves shown
+                const cols = ["time_utc"], get = [], lim = SPREAD === "std" ? ["mean-1sd", "mean+1sd"] : ["p25", "p75"];
+                its.forEach(it => {
+                    const s = M.vals[it.id];
+                    cols.push(it.name); get.push(s.y);
+                    if (!s.n) return;
+                    if (s.lo.some(x => x !== null)) { cols.push(`${it.name} ${lim[0]}`, `${it.name} ${lim[1]}`); get.push(s.lo, s.hi); }
+                    cols.push(`${it.name} n_stations`); get.push(s.n);
+                });
+                const rows = [];
+                M.x0.forEach((t, i) => {
+                    if (its.some(it => M.vals[it.id].y[i] !== null && M.vals[it.id].y[i] !== undefined))
+                        rows.push([t, ...get.map(a => a[i])]);
+                });
+                return { cols, rows };
+            }
+
+            // ---- one chart (station or region; time series or scatter) ----
+            // M: {v, x0, vals, band, title(extra), titlePng, sub, fname, header}
+            function renderChart(div, M) {
+                const v = M.v, nd = decOf(v), scatter = plotType === "scatter";
+                const legendBox = div.parentElement.querySelector(".plot-legend");
+                const its = traceSettings().filter(it => it.visible && M.vals[it.id]);
+                const vis = id => (hiddenTraces.has(id) ? "legendonly" : true);
+                const traces = [], bands = [], items = [];
+                let lo = Infinity, hi = -Infinity, dropped = 0;
+                if (scatter) {                    // x = observation, y = model, same time
+                    // station: its hourly pairs; region: EVERY station-hour pair of the region (no averaging)
+                    const obs = M.vals.Observation, PR = M.pairs ? M.pairs() : null;
+                    its.filter(it => !it.isObs && (PR ? PR[it.id] : obs)).forEach(it => {
+                        let x = [], y = [], t = [];
+                        if (PR) { x = [...PR[it.id].x]; y = [...PR[it.id].y]; t = [...PR[it.id].t]; }   // copies (log filter below)
+                        else M.vals[it.id].y.forEach((mv, i) => {
+                            const ov = obs.y[i];
+                            if (mv === null || mv === undefined || ov === null || ov === undefined) return;
+                            x.push(ov); y.push(mv); t.push(`${M.x0[i]} UTC`);
+                        });
+                        if (!x.length) return;
+                        const s = pairStats(x, y);              // statistics: all pairs, whatever the axes
+                        if (logScale) {                         // log axes: only pairs with both values > 0
+                            const k = x.map((_, i) => i).filter(i => x[i] > 0 && y[i] > 0);
+                            dropped += x.length - k.length;
+                            [x, y, t].forEach(a => { const c = k.map(i => a[i]); a.length = 0; a.push(...c); });
+                        }
+                        if (!x.length) return;
+                        x.forEach((a, i) => { lo = Math.min(lo, a, y[i]); hi = Math.max(hi, a, y[i]); });
+                        const stats = `N ${s.n} · MB ${s.mb >= 0 ? "+" : "−"}${Math.abs(s.mb).toFixed(nd)} · ` +
+                                      `RMSE ${s.rmse.toFixed(nd)} · R ${s.r === null ? "–" : s.r.toFixed(2)}`;
+                        items.push(Object.assign({}, it, { stats, statsFull: stats }));
+                        traces.push({ x, y, customdata: t, name: `${it.name} (${stats})`, legendgroup: it.id, visible: vis(it.id),
+                                      type: "scatter", mode: "markers",
+                                      marker: { color: it.color, size: 6, opacity: 0.75, line: { color: "#222222", width: 0.5 } },
+                                      hovertemplate: `<b>${esc(it.name)}</b><br>%{customdata}<br>Obs.: %{x:.${nd}f}<br>` +
+                                                     `Model: %{y:.${nd}f}<extra></extra>` });
+                    });
+                } else {
+                    its.forEach(it => {
+                        const s = M.vals[it.id];
+                        const c = curve(M.x0, s.y, it.every, s.n ? [s.lo, s.hi, s.n] : []);
+                        if (!c.x.length) return;
+                        const tr = { x: c.x, y: c.y, name: it.name, legendgroup: it.id, visible: vis(it.id), type: "scatter",
+                                     mode: it.isObs ? "lines+markers" : "lines",
+                                     line: { color: it.color, dash: it.style, width: it.isObs ? 2.2 : 1.7 } };
+                        if (it.isObs) tr.marker = { size: 5, color: it.color };
+                        if (s.n) {                // region: spread band + number of stations in the hover
+                            const [l, h, n] = c.ex, band = M.band && l.some(x => x !== null);
+                            tr.customdata = c.x.map((_, i) => [l[i], h[i], n[i]]);
+                            tr.hovertemplate = `${esc(it.name)}: %{y:.${nd}f}` +
+                                (band ? `  [%{customdata[0]:.${nd}f} – %{customdata[1]:.${nd}f}]` : "") + `  n=%{customdata[2]}<extra></extra>`;
+                            if (band) {           // one closed polygon per stretch with both limits
+                                const bx = [], by = [];
+                                let seg = [];
+                                const flush = () => {
+                                    if (seg.length > 1) {
+                                        const xs = seg.map(i => c.x[i]);
+                                        bx.push(...xs, ...[...xs].reverse(), null);
+                                        by.push(...seg.map(i => h[i]), ...seg.map(i => l[i]).reverse(), null);
+                                    }
+                                    seg = [];
+                                };
+                                c.y.forEach((y, i) => { if (y === null || l[i] === null || h[i] === null) flush(); else seg.push(i); });
+                                flush();
+                                if (bx.length) bands.push({ x: bx, y: by, type: "scatter", mode: "none", fill: "toself",
+                                                            fillcolor: it.color, opacity: BAND_OP, legendgroup: it.id,
+                                                            visible: vis(it.id), showlegend: false, hoverinfo: "skip" });
+                            }
+                        }
+                        items.push(it);
+                        traces.push(tr);
+                    });
+                }
+                if (!traces.length) {
+                    Plotly.purge(div);
+                    if (legendBox) legendBox.innerHTML = "";
+                    div.innerHTML = `<div class="plot-msg"><h3>${M.title("")}</h3><p>No ${scatter ? "observation–model pairs" : "data"} ` +
+                                    `for <b>${esc(v)}</b> with the curves selected${scatter && logScale ? " (log scale: values > 0 only)" : ""}.</p></div>`;
+                    if (legendBox && scatter) {      // keep the log-scale option reachable
+                        div._items = []; div._sym = { scatter, dropped };
+                        buildChartLegend(div, legendBox);
+                    }
+                    return;
+                }
+                if (div.querySelector(".plot-msg")) div.innerHTML = "";
+                const unit = UNITS[v] ? ` (${UNITS[v]})` : "";
+                const top = M.sub ? 62 : 45;
+                const ttl = extra => ({ text: M.title(extra) + (M.sub ? `<br><span style="font-size:11px;color:#555">${M.sub}</span>` : ""),
+                                        font: { size: 14, color: "#0f172a" }, x: 0.02, xanchor: "left", y: 0.97 });
+                let layout;
+                if (scatter) {
+                    // Square box: same limits on both axes = data min/max (obs and models) +- 10% of
+                    // that length (in log10 units on log axes)
+                    const f = logScale ? Math.log10 : (a => a), g = logScale ? (a => 10 ** a) : (a => a);
+                    const a0 = f(lo), a1 = f(hi), span = a1 - a0 || Math.abs(a1) * 0.2 || 1;
+                    const rng = [a0 - 0.1 * span, a1 + 0.1 * span];
+                    traces.unshift({ x: rng.map(g), y: rng.map(g), type: "scatter", mode: "lines", name: "1:1", showlegend: false,
+                                     hoverinfo: "skip", line: { color: "#888888", dash: "dash", width: 1 } });
+                    const ax = { type: logScale ? "log" : "linear", range: rng, zeroline: false, constrain: "domain",
+                                 showline: true, mirror: true, linecolor: "#444444", ticks: "outside" };
+                    layout = { title: ttl(""), hovermode: "closest", showlegend: false, autosize: true,
+                               xaxis: { ...ax, title: { text: `Observed ${v}${unit}`, standoff: 6 }, automargin: true },
+                               yaxis: { ...ax, title: `Model ${v}${unit}`, scaleanchor: "x", scaleratio: 1, automargin: true },
+                               margin: { l: 60, r: 25, t: top, b: 45 } };
+                } else {
+                    traces.unshift(...bands);     // bands behind the lines
+                    layout = { title: ttl(""), hovermode: "x unified", showlegend: false, autosize: true,
+                               xaxis: { title: { text: "UTC Time", standoff: 6 }, automargin: true, range: CFG.window, ...spikeAxis },
+                               yaxis: { title: v + unit, hoverformat: `.${nd}f` },
+                               margin: { l: 55, r: 25, t: top, b: 45 } };
+                }
+                // Axis type changed (linear <-> log, chart kind): start a new plot; Plotly.react would keep
+                // the axis domains of the old one (rectangle instead of square on the first switch)
+                const axKind = scatter ? (logScale ? "log" : "linear") : "ts";
+                if (div._axKind && div._axKind !== axKind) Plotly.purge(div);
+                div._axKind = axKind;
+                Plotly.react(div, traces, layout, plotConfig());
+                div._items = items;
+                div._sym = { scatter, band: !scatter && bands.length > 0, dropped };
+                div._png = { legend: true, layout: { title: ttl(M.titlePng || ""), margin: Object.assign({}, layout.margin, { l: 60 }) } };
+                if (legendBox) buildChartLegend(div, legendBox);
+                div._csv = { filename: M.fname + (scatter ? (logScale ? "_scatter_log" : "_scatter") : ""),
+                             header: [...M.header, ...(scatter ? items.map(it => `${it.name}: ${it.statsFull}`) : [])],
+                             table: () => { const shown = its.filter(it => !hiddenTraces.has(it.id));
+                                            return scatter && M.pairsTable ? M.pairsTable(shown) : tableOf(M, shown); } };
+            }
 
             function renderStationPlot(div, sid) {
                 const st = S[sid];
@@ -1391,58 +1872,72 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                         <p>No <b>${esc(v)}</b> data for this ${esc(CFG.label)} station.</p></div>`;
                     return;
                 }
-                if (div.querySelector(".plot-msg")) div.innerHTML = "";
-                const cols = DATA.species[v].columns, x0 = e.t || DATA.species[v].time;
-                const traces = [], items = [];
-                traceSettings().forEach(it => {
-                    const k = cols.indexOf(it.id), y0 = k >= 0 ? e.v[k] : null;
-                    if (!it.visible || !y0 || !y0.some(y => y !== null)) return;      // off, or no data
-                    const { x, y } = curve(x0, y0, it.every);
-                    const tr = { x, y, name: it.name, type: "scatter", mode: it.isObs ? "lines+markers" : "lines",
-                                 visible: hiddenTraces.has(it.id) ? "legendonly" : true,
-                                 line: { color: it.color, dash: it.style, width: it.isObs ? 2.2 : 1.7 } };
-                    if (it.isObs) tr.marker = { size: 5, color: it.color };
-                    items.push(it);
-                    traces.push(tr);
-                });
-                const fname = `${CFG.page}_${sid}_${v.replace(/\s+/g, "_")}_${CFG.cycleTag}`;
-                const title = coords => ({ text: `<b>${esc(st.name)}</b>${coords} (${esc(CFG.label)}) — ${esc(v)}`,
-                                           font: { size: 14, color: "#0f172a" }, x: 0.02, xanchor: "left", y: 0.97 });
-                const layout = {
-                    title: title(""),
-                    xaxis: { title: { text: "UTC Time", standoff: 6 }, automargin: true, range: CFG.window, ...spikeAxis },
-                    yaxis: { title: v + (UNITS[v] ? ` (${UNITS[v]})` : ""), hoverformat: `.${decOf(v)}f` },
-                    hovermode: "x unified", showlegend: false,
-                    margin: { l: 55, r: 25, t: 45, b: 45 }, autosize: true
-                };
-                Plotly.react(div, traces, layout, plotConfig());
-                div._items = items;
-                div._png = { legend: true, layout: { title: title(`  ${deg(st.lat, "N", "S", 2)} ${deg(st.lon, "E", "W", 2)}`),
-                                                     margin: { l: 60, r: 25, t: 45, b: 45 } } };
-                if (legendBox) buildChartLegend(div, legendBox);
-                div._csv = { filename: fname, header: [
-                    `Station: ${st.name} (id ${sid}), platform ${CFG.label}`,
-                    `Lat ${st.lat}, Lon ${st.lon}`, `Variable: ${v} [${UNITS[v] || ""}]`, `Cycle: ${CFG.cycle}`] };
+                const { x0, vals } = stationVals(st, v);
+                renderChart(div, { v, x0, vals, band: false,
+                    title: extra => `<b>${esc(st.name)}</b>${extra} (${esc(CFG.label)}) — ${esc(v)}`,
+                    titlePng: `  ${deg(st.lat, "N", "S", 2)} ${deg(st.lon, "E", "W", 2)}`,
+                    fname: `${CFG.page}_${sid}_${v.replace(/\s+/g, "_")}_${CFG.cycleTag}`,
+                    header: [`Station: ${st.name} (id ${sid}), platform ${CFG.label}`,
+                             `Lat ${st.lat}, Lon ${st.lon}`, `Variable: ${v} [${UNITS[v] || ""}]`, `Cycle: ${CFG.cycle}`] });
+            }
+            function renderRegionPlot(div, R) {
+                const v = activeVariable, A = regionVals(R, v);
+                const legendBox = div.parentElement.querySelector(".plot-legend");
+                if (!A.nst) {
+                    Plotly.purge(div);
+                    if (legendBox) legendBox.innerHTML = "";
+                    div.innerHTML = `<div class="plot-msg"><h3>${esc(R.name)}</h3>
+                        <p>No ${esc(CFG.label)} station with <b>${esc(v)}</b> in this region.</p></div>`;
+                    return;
+                }
+                const scatter = plotType === "scatter";
+                const how = scatter ? "every station–hour pair in the region (no averaging)"
+                          : A.circ ? "vector mean of the stations" : `mean of the stations; shading: ${SPREAD_TXT[SPREAD]}`;
+                renderChart(div, { v, x0: A.x0, vals: A.vals, band: !A.circ,
+                    pairs: () => regionPairs(R, v), pairsTable: its => regionPairsTable(R, v, its),
+                    title: extra => `<b>${esc(R.name)}</b>${extra} (${esc(CFG.label)}, ${A.nst} stations) — ${esc(v)}`,
+                    sub: scatter ? esc(how) : `${esc(how)} · models where the station has an observation`,
+                    fname: `${CFG.page}_${R.custom ? "custom" : R.id}_${v.replace(/\s+/g, "_")}_${CFG.cycleTag}`,
+                    header: [`Region: ${R.name} (${R.custom ? "corners lat lon: " + R.poly.map(p => p.join(" ")).join("; ")
+                                                              : R.states.join(" ")}), platform ${CFG.label}, ${A.nst} stations`,
+                             scatter ? `Values: ${how}` : `Values: ${how} at each time (missing values ignored); models only where the station has an observation`,
+                             `Variable: ${v} [${UNITS[v] || ""}]`, `Cycle: ${CFG.cycle}`] });
             }
             // ---- legend panel of the chart (click: show/hide, double-click: only this one) ----
             const DASH_SVG = { solid: "", dash: "6,3", dot: "1.5,2.5", dashdot: "6,2.5,1.5,2.5" };
-            const lineSym = it => `<svg width="28" height="10"><line x1="1" y1="5" x2="27" y2="5" stroke="${it.color}" ` +
-                `stroke-width="${it.isObs ? 2.2 : 1.8}" stroke-dasharray="${DASH_SVG[it.style] || ""}"/>` +
-                (it.isObs ? `<circle cx="14" cy="5" r="3" fill="${it.color}"/>` : "") + `</svg>`;
+            function legendSym(it, sym) {
+                if (sym.scatter) return `<svg width="28" height="10"><circle cx="14" cy="5" r="4" fill="${it.color}" fill-opacity="0.8" ` +
+                                        `stroke="#222" stroke-width="0.5"/></svg>`;
+                return `<svg width="28" height="10">` +
+                    (sym.band ? `<rect x="1" y="1" width="26" height="8" fill="${it.color}" fill-opacity="${BAND_OP}"/>` : "") +
+                    `<line x1="1" y1="5" x2="27" y2="5" stroke="${it.color}" ` +
+                    `stroke-width="${it.isObs ? 2.2 : 1.8}" stroke-dasharray="${DASH_SVG[it.style] || ""}"/>` +
+                    (it.isObs ? `<circle cx="14" cy="5" r="3" fill="${it.color}"/>` : "") + `</svg>`;
+            }
             function buildChartLegend(div, box) {
-                const items = div._items || [];
-                if (!items.length) { box.innerHTML = `<div class="hint">No curves selected</div>`; return; }
-                box.innerHTML = items.map((it, i) =>
-                    `<div class="lg-row" data-i="${i}" title="${esc(it.name)}\nClick: show/hide · Double-click: only this one">` +
-                    `${lineSym(it)}<span>${esc(it.name)}</span></div>`).join("") +
-                    `<div class="hint">click: show/hide · double-click: only · <span class="show-all">show all</span></div>`;
+                const items = div._items || [], sym = div._sym || {};
+                // Scatter: log-scale option above the list (both axes)
+                const opt = !sym.scatter ? "" :
+                    `<label class="lg-opt" title="Logarithmic X and Y axes (pairs with a value ≤ 0 are left out)">` +
+                    `<input type="checkbox" class="lg-log"${logScale ? " checked" : ""}>Log scale</label>` +
+                    (sym.dropped ? `<div class="hint lg-drop">${sym.dropped} pair(s) ≤ 0 not shown</div>` : "");
+                box.innerHTML = opt + (!items.length ? `<div class="hint">No curves to show</div>` : items.map((it, i) =>
+                    `<div class="lg-row" data-i="${i}" title="${esc(it.name)}${it.statsFull ? "\n" + esc(it.statsFull) : ""}` +
+                    `\nClick: show/hide · Double-click: only this one">` +
+                    `${legendSym(it, sym)}<span>${esc(it.name)}${it.stats ? `<small class="lg-stat">${esc(it.stats)}</small>` : ""}</span></div>`).join("") +
+                    `<div class="hint">click: show/hide · double-click: only · <span class="show-all">show all</span></div>`);
                 syncChartLegend(div, box);
                 if (box._wired) return;                 // listeners once per popup
                 box._wired = true;
+                box.addEventListener("change", e => {   // log scale: kept for the next charts too
+                    if (!e.target.classList.contains("lg-log")) return;
+                    logScale = e.target.checked;
+                    refreshCurrentPlot();
+                });
                 const chart = () => box.parentElement.querySelector(".plot-box");
-                const apply = () => {
-                    const d = chart(), its = d._items || [];
-                    Plotly.restyle(d, { visible: its.map(it => (hiddenTraces.has(it.id) ? "legendonly" : true)) });
+                const apply = () => {                   // every trace of a curve (line, band) follows it
+                    const d = chart();
+                    Plotly.restyle(d, { visible: d.data.map(t => (t.legendgroup && hiddenTraces.has(t.legendgroup) ? "legendonly" : true)) });
                     syncChartLegend(d, box);
                 };
                 box.addEventListener("click", e => {
@@ -1468,10 +1963,195 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 box.querySelectorAll(".lg-row").forEach(r => r.classList.toggle("off", hiddenTraces.has(its[+r.dataset.i].id)));
             }
             function refreshCurrentPlot() {
-                if (!openStationKey) return;
-                const div = document.querySelector(".leaflet-popup .plot-box[data-sid]");
-                if (div) renderStationPlot(div, openStationKey);
+                if (openStationKey) {
+                    const div = document.querySelector(".leaflet-popup .plot-box[data-sid]");
+                    if (div) renderStationPlot(div, openStationKey);
+                } else if (openRegion) {
+                    const el = openRegion.p.getElement(), div = el && el.querySelector(".plot-box");
+                    if (div) renderRegionPlot(div, openRegion.R);
+                }
             }
+
+            // ---- regions (Plot region = CONUS | EPA Regions | Custom): thick outlines; click = regional chart ----
+            const regionPane = map.createPane("regionPane");
+            regionPane.style.zIndex = 450;             // above the station circles (overlay pane), below popups
+            regionPane.style.pointerEvents = "none";   // only the region shapes take clicks, not the empty map
+            let regionLayer = null;
+            // Colour: dark on light base maps (Topographic, Light gray), yellow on the others (config regions.line_color)
+            const regionColor = () => (REG && REG.line[baseIsLight() ? "light" : "dark"]) || (baseIsLight() ? "#1f2937" : "#ffd700");
+            const regionStyle = hl => {
+                const c = regionColor();
+                return { color: c, weight: REG ? REG.weight : 3, opacity: 0.95, fillColor: c, fillOpacity: hl ? 0.18 : 0.04 };
+            };
+            function regionTip(R) {
+                const n = regionMembers(R).filter(k => S[k].d[activeVariable]).length;
+                return `<b>${esc(R.name)}</b>${R.id === "CONUS" || !R.states.length ? "" : "<br>" + esc(R.states.join(", "))}` +
+                       `<br>${n} ${esc(CFG.label)} stations with ${esc(activeVariable)} · click for the chart`;
+            }
+            function openRegionPopup(R, latlng) {
+                const prev = openRegion && openRegion.R.id;
+                const p = smartPopup(`<div class="plot-wrap"><div class="plot-box" data-region="${esc(R.id)}"></div>` +
+                                     `<div class="plot-legend"></div></div>`).setLatLng(latlng);
+                map.openPopup(p);                      // closes the popup open before (and its handler)
+                if (prev !== R.id) hiddenTraces = new Set();
+                openStationKey = null;
+                openRegion = { R, p };
+                p.on("remove", () => {
+                    if (openRegion && openRegion.p === p) openRegion = null;
+                    const el = p.getElement();
+                    if (el) Plotly.purge(el.querySelector(".plot-box"));
+                });
+                renderRegionPlot(p.getElement().querySelector(".plot-box"), R);
+            }
+            function drawRegions() {
+                if (regionLayer) { map.removeLayer(regionLayer); regionLayer = null; }
+                const custom = plotRegion === "custom" && !!activeVariable;
+                if (!custom) stopDraw();
+                if (custom && !customR) startDraw();   // no region yet: drawing mode
+                else stopDraw();
+                updateHelp();
+                if (!regionMode() || !activeVariable || (custom && !customR)) return;
+                regionLayer = L.layerGroup();
+                (plotRegion === "conus" ? [REG.conus] : plotRegion === "epa" ? REG.epa : [customR]).forEach(R => {
+                    const g = L.geoJSON({ type: "Feature", properties: {}, geometry: R.geometry },
+                                        { pane: "regionPane", style: () => regionStyle(false) });
+                    g.bindTooltip(() => regionTip(R), { sticky: true });
+                    g.on("mouseover", () => g.setStyle(regionStyle(true)));
+                    g.on("mouseout", () => g.setStyle(regionStyle(false)));
+                    g.on("click", e => openRegionPopup(R, e.latlng));
+                    regionLayer.addLayer(g);
+                    if (plotRegion === "epa")
+                        regionLayer.addLayer(L.marker(R.center, { pane: "regionPane", interactive: false, keyboard: false,
+                            icon: L.divIcon({ className: "region-lbl", html: `<span>${esc(R.short)}</span>`, iconSize: null }) }));
+                });
+                regionLayer.addTo(map);
+            }
+            HOOK.theme = () => {                       // base map changed: outline + label colour
+                document.body.style.setProperty("--region-color", regionColor());
+                if (regionLayer) regionLayer.eachLayer(l => { if (l.setStyle) l.setStyle(regionStyle(false)); });
+                if (DRAW.on) redrawSketch();
+            };
+
+            // ---- Custom region: drawn by the user (corners clicked on the map) ----
+            // Any station inside counts (also outside the EPA regions). The polygon is kept by
+            // index.html, so it stays when the platform or the cycle changes.
+            function inPoly(lat, lon, poly) {           // ray casting; poly = [[lat, lon], ...]
+                let c = false;
+                for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+                    const [yi, xi] = poly[i], [yj, xj] = poly[j];
+                    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c;
+                }
+                return c;
+            }
+            let customSeq = 0;
+            function makeCustom(poly) {
+                const lats = poly.map(p => p[0]), lons = poly.map(p => p[1]);
+                return { id: `CUSTOM${++customSeq}`, short: "Custom", name: "Custom region", states: [], custom: true, poly,
+                         members: Object.keys(S).filter(k => inPoly(S[k].lat, S[k].lon, poly)),
+                         center: [(Math.min(...lats) + Math.max(...lats)) / 2, (Math.min(...lons) + Math.max(...lons)) / 2],
+                         geometry: { type: "Polygon", coordinates: [[...poly, poly[0]].map(([la, lo]) => [lo, la])] } };
+            }
+            let customR = Array.isArray(INIT.cp) && INIT.cp.length >= 3 ? makeCustom(INIT.cp) : null;
+            function setCustom(poly, open) {
+                customR = poly ? makeCustom(poly) : null;
+                post({ type: "custom", poly: poly || null });
+                map.closePopup();
+                drawRegions();
+                if (open && customR) {
+                    const inView = map.getBounds().contains(customR.center);
+                    openRegionPopup(customR, inView ? customR.center : map.getCenter());
+                }
+            }
+            const DRAW = { on: false, pts: [], mouse: null, layer: null };
+            const drawHelp = document.getElementById("draw-help");
+            L.DomEvent.disableClickPropagation(drawHelp);
+            L.DomEvent.disableScrollPropagation(drawHelp);
+            function redrawSketch() {                  // corners + the outline so far (to the mouse)
+                if (!DRAW.layer) DRAW.layer = L.layerGroup().addTo(map);
+                DRAW.layer.clearLayers();
+                const c = regionColor(), pts = DRAW.mouse ? [...DRAW.pts, DRAW.mouse] : DRAW.pts;
+                const o = { pane: "regionPane", interactive: false, color: c, weight: 2.5, dashArray: "6,5" };
+                if (pts.length >= 3) DRAW.layer.addLayer(L.polygon(pts, { ...o, fillColor: c, fillOpacity: 0.1 }));
+                else if (pts.length === 2) DRAW.layer.addLayer(L.polyline(pts, o));
+                DRAW.pts.forEach((p, i) => DRAW.layer.addLayer(L.circleMarker(p, { pane: "regionPane", interactive: false,
+                    radius: i ? 4 : 6, color: "#111111", weight: 1.5, fillColor: c, fillOpacity: 1 })));
+            }
+            const px = p => map.latLngToContainerPoint(p);
+            function onDrawClick(e) {
+                const p = e.latlng.wrap(), pts = DRAW.pts;
+                if (pts.length >= 3 && px(pts[0]).distanceTo(px(p)) < 10) return finishDraw();   // first corner: close
+                if (pts.length && px(pts[pts.length - 1]).distanceTo(px(p)) < 4) return;          // 2nd click of a double-click
+                pts.push(p);
+                redrawSketch(); updateHelp();
+            }
+            function onDrawDbl(e) { L.DomEvent.stop(e); finishDraw(); }
+            function onDrawMove(e) { DRAW.mouse = e.latlng.wrap(); if (DRAW.pts.length) redrawSketch(); }
+            function onDrawKey(e) {
+                if (e.key === "Escape") DRAW.pts = [];
+                else if (e.key === "Backspace" || e.key === "Delete") DRAW.pts.pop();
+                else if (e.key === "Enter") return finishDraw();
+                else return;
+                e.preventDefault();
+                redrawSketch(); updateHelp();
+            }
+            function startDraw() {
+                if (DRAW.on) return;
+                DRAW.on = true; DRAW.pts = []; DRAW.mouse = null;
+                map.doubleClickZoom.disable();
+                map.getContainer().classList.add("drawing");
+                map.on("click", onDrawClick); map.on("dblclick", onDrawDbl); map.on("mousemove", onDrawMove);
+                document.addEventListener("keydown", onDrawKey);
+                redrawSketch();
+            }
+            function stopDraw() {
+                if (!DRAW.on) return;
+                DRAW.on = false;
+                map.doubleClickZoom.enable();
+                map.getContainer().classList.remove("drawing");
+                map.off("click", onDrawClick); map.off("dblclick", onDrawDbl); map.off("mousemove", onDrawMove);
+                document.removeEventListener("keydown", onDrawKey);
+                if (DRAW.layer) { map.removeLayer(DRAW.layer); DRAW.layer = null; }
+            }
+            function finishDraw() {
+                if (DRAW.pts.length < 3) { updateHelp("Add at least 3 corners"); return; }
+                const poly = DRAW.pts.map(p => [+p.lat.toFixed(4), +p.lng.toFixed(4)]);
+                stopDraw();
+                setCustom(poly, true);
+            }
+            // Instructions over the map while drawing; afterwards a small bar with Redraw
+            function updateHelp(note) {
+                if (plotRegion !== "custom" || !activeVariable || !(DRAW.on || customR)) { drawHelp.hidden = true; return; }
+                drawHelp.hidden = false;
+                if (DRAW.on) {
+                    const n = DRAW.pts.length;
+                    drawHelp.className = "";
+                    drawHelp.innerHTML = `<b class="ttl">Draw your region</b><ul>
+                        <li><b>Click</b> on the map to add a corner</li>
+                        <li><b>Double-click</b>, click the first corner or press <kbd>Enter</kbd> to finish (3 corners or more)</li>
+                        <li><kbd>Backspace</kbd> removes the last corner · <kbd>Esc</kbd> starts over</li>
+                        <li>Drag the map to pan and scroll to zoom, as usual</li></ul>
+                        <div class="btns"><span class="cnt">${note ? `<b>${esc(note)}</b>` : `${n} corner${n === 1 ? "" : "s"}`}</span>
+                        <button class="ts-btn" type="button" data-a="undo"${n ? "" : " disabled"}>Undo</button>
+                        <button class="ts-btn" type="button" data-a="clear"${n ? "" : " disabled"}>Clear</button>
+                        <button class="ts-btn active" type="button" data-a="finish"${n >= 3 ? "" : " disabled"}>Finish</button></div>`;
+                } else {
+                    const n = customR.members.filter(k => S[k].d[activeVariable]).length;
+                    drawHelp.className = "compact";
+                    drawHelp.innerHTML = `<b>Custom region</b> · ${n} ${esc(CFG.label)} station${n === 1 ? "" : "s"} with ` +
+                        `${esc(activeVariable)} · click it for the chart <button class="ts-btn" type="button" data-a="redraw">Redraw</button>`;
+                }
+            }
+            drawHelp.addEventListener("click", e => {
+                const b = e.target.closest("button[data-a]");
+                if (!b) return;
+                const a = b.dataset.a;
+                if (a === "undo") DRAW.pts.pop();
+                else if (a === "clear") DRAW.pts = [];
+                else if (a === "finish") return finishDraw();
+                else if (a === "redraw") return setCustom(null, false);
+                redrawSketch(); updateHelp();
+            });
+            HOOK.theme();
 
             // ---- markers ----
             function binIndex(v, scale) {     // last lower edge <= value; "no data" = colors.length
@@ -1542,6 +2222,8 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 stationLayer.clearLayers();
                 stationMarkers = {};
                 colorLegend.remove();
+                if (regionLayer) { map.removeLayer(regionLayer); regionLayer = null; }
+                stopDraw(); updateHelp();
                 showStatus("");
             }
             function updateMarkers() {
@@ -1551,32 +2233,42 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 if (!Object.keys(S).length) showStatus(`No ${CFG.label} stations for this cycle`);
                 const scale = COLOR_SCALES[activeVariable];
                 colorMode = !!scale;
+                // Regional plots: only the stations inside the regions, not clickable (the region is)
+                const rm = regionMode();
+                if (plotRegion !== "station" && plotRegion !== "custom" && !rm)
+                    showStatus(REG ? "Regional charts: rebuild this cycle (website task) to use them"
+                                   : "Regional charts not available: no region outlines when the website was built");
                 Object.entries(S).forEach(([sid, st]) => {
                     if (!st.d[activeVariable]) return;          // station without this variable
+                    if (rm && plotRegion !== "custom" && !st.r) return;   // outside every region
                     const marker = scale
                         ? L.circleMarker([st.lat, st.lon], {
                               renderer: canvasRenderer, radius: CFG.stations.marker_radius, color: "#111111", weight: 1,
-                              fillColor: scaleColor(obsStat(st), scale), fillOpacity: 0.95 })
-                        : L.marker([st.lat, st.lon], { title: st.name });
-                    marker.bindTooltip(() => stationTooltip(st));
-                    marker.bindPopup(smartPopup(`<div class="plot-wrap"><div class="plot-box" data-sid="${esc(sid)}"></div>` +
-                                                `<div class="plot-legend"></div></div>`));
-                    marker.on("popupopen", e => {
-                        if (openStationKey !== sid) hiddenTraces = new Set();
-                        openStationKey = sid;
-                        renderStationPlot(e.popup.getElement().querySelector(".plot-box"), sid);
-                    });
-                    marker.on("popupclose", e => {
-                        if (openStationKey === sid) openStationKey = null;
-                        const el = e.popup.getElement();
-                        if (el) Plotly.purge(el.querySelector(".plot-box"));
-                    });
+                              fillColor: scaleColor(obsStat(st), scale), fillOpacity: 0.95, interactive: !rm })
+                        : L.marker([st.lat, st.lon], { title: st.name, interactive: !rm, keyboard: !rm });
+                    if (!rm) {
+                        marker.bindTooltip(() => stationTooltip(st));
+                        marker.bindPopup(smartPopup(`<div class="plot-wrap"><div class="plot-box" data-sid="${esc(sid)}"></div>` +
+                                                    `<div class="plot-legend"></div></div>`));
+                        marker.on("popupopen", e => {
+                            if (openStationKey !== sid) hiddenTraces = new Set();
+                            openStationKey = sid;
+                            openRegion = null;
+                            renderStationPlot(e.popup.getElement().querySelector(".plot-box"), sid);
+                        });
+                        marker.on("popupclose", e => {
+                            if (openStationKey === sid) openStationKey = null;
+                            const el = e.popup.getElement();
+                            if (el) Plotly.purge(el.querySelector(".plot-box"));
+                        });
+                    }
                     if (!scale) { if (hasObs(st)) markerCluster.addLayer(marker); }
                     else if (stationShown(st)) stationLayer.addLayer(marker);
                     stationMarkers[sid] = marker;
                 });
                 updateColorLegend();
-                if (reopen && stationMarkers[reopen]) stationMarkers[reopen].openPopup();
+                drawRegions();
+                if (!rm && reopen && stationMarkers[reopen]) stationMarkers[reopen].openPopup();
             }
             function recolorStations() {
                 const scale = COLOR_SCALES[activeVariable];
@@ -1642,8 +2334,16 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 if (!wasNone && !!COLOR_SCALES[v] === colorMode && Object.keys(stationMarkers).length) recolorStations();
                 else updateMarkers();
                 refreshCurrentPlot();
+                updateHelp();                          // custom region: station count of this variable
             };
             HOOK.traces = refreshCurrentPlot;
+            // Plot type: redraw the open chart. Plot region: stations <-> regions on the map.
+            HOOK.plot = regionChanged => {
+                if (!regionChanged) return refreshCurrentPlot();
+                map.closePopup();
+                openStationKey = null; openRegion = null;
+                if (activeVariable) updateMarkers();
+            };
             if (activeVariable) updateMarkers();
             else showStatus(`No ${CFG.label} observations for this cycle`);
         }
@@ -2517,8 +3217,8 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
 
         // ======================= STATE FROM index.html =======================
         function applyState(s) {
-            if (s.theme && s.theme !== theme) applyTheme(s.theme);
-            if ("visible" in s && (s.visible || null) !== visKey) { setVisible(s.visible); visChanged(); }
+            if (s.theme && s.theme !== theme) { applyTheme(s.theme); postLayers(); }
+            if ("visible" in s && (s.visible || null) !== visKey) { setVisible(s.visible); visChanged(); postLayers(); }
             if (typeof s.opacity === "number" && s.opacity !== gridOpacity) {
                 gridOpacity = s.opacity;
                 if (GRID.opacity) GRID.opacity(s.opacity);
@@ -2531,6 +3231,11 @@ PAGE_TEMPLATE = r"""<!DOCTYPE html>
                 ["visible", "color", "style"].forEach(k => { if (k in t && t[k] !== cur[k]) { cur[k] = t[k]; changed = true; } });
             });
             if ("single" in s && s.single !== singleExp) { singleExp = s.single; HOOK.single(); }
+            const regionChanged = !!s.plotRegion && s.plotRegion !== plotRegion;
+            if (regionChanged || (s.plotType && s.plotType !== plotType)) {
+                plotType = s.plotType || plotType; plotRegion = s.plotRegion || plotRegion;
+                HOOK.plot(regionChanged);
+            }
             if ("variable" in s && s.variable !== activeVariable) HOOK.variable(s.variable);
             else if (changed) HOOK.traces();
         }
@@ -2698,12 +3403,13 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
                      <button id="cyc-next" type="button" title="Next cycle">›</button></span></div>
                  <div id="date-pop" hidden></div></div>
             <div id="ref-section"><div class="panel-title">Reference observations</div><div id="ref-list"></div>
-                 <div class="ref-head">VIIRS visible imagery <span class="cnt">one at a time</span></div><div id="vis-list"></div>
                  <div class="ref-sub off" id="aod-opac"><span>Opacity</span><input type="range" id="aod-opacity" min="0.1" max="1" step="0.05">
                      <button class="step" type="button" id="aod-save" title="Save the map field as a PNG figure (white background, boundaries only)">⤓ PNG</button></div></div>
             <div><div class="panel-title">Observation Platform</div>
                  <div class="grid-3" id="platform-container"></div></div>
             <div><div class="panel-title">Variable</div><div class="grid-3" id="variable-container"></div></div>
+            <div><div class="panel-title">Plot type</div><div class="grid-3" id="ptype-container"></div></div>
+            <div><div class="panel-title">Plot region</div><div class="grid-3" id="preg-container"></div></div>
             <div id="models-section"><div class="panel-title">Experiments<span class="sub" id="exp-note"></span></div>
                  <div id="models-list"></div></div>
         </div>
@@ -2736,7 +3442,8 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
             };
             setTimeout(f._reveal, 4000);                    // never wait longer than this
             // sent when the viewer reports "booted": settings + data + start view / theme / imagery
-            f._init = { cfg, data, v: view ? `${view.center[0]},${view.center[1]},${view.zoom}` : "", t: theme, vis: vis || "" };
+            f._init = { cfg, data, v: view ? `${view.center[0]},${view.center[1]},${view.zoom}` : "", t: theme, vis: vis || "",
+                        plotType, plotRegion, ml: mapLayers, cp: customPoly };
             f.srcdoc = VIEWER;
             viewBox.insertBefore(f, viewMsg);
             frame = f;
@@ -2796,7 +3503,7 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
             dropOtherCycles();
             updateRefs();
             try { history.replaceState(null, "", `#${cycle || ""}/${page ? encodeURIComponent(page) : "-"}`); } catch (e) {}
-            buildPlatformButtons(); buildVariableButtons(); updateExperiments(); updateCycleNav();
+            buildPlatformButtons(); buildPlotButtons(); buildVariableButtons(); updateExperiments(); updateCycleNav();
             if (!cycle) { closeFrames(); showMsg("No cycles built yet"); return; }
             showMsg("");
             if (!page) return openViewer(buildCfg(null), {});
@@ -2817,7 +3524,7 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
                         cycle: run.cycle, cycleTag: cycle, window: run.window, windowHours: run.windowHours,
                         map: S.map, stations: S.stations, hms: S.hms, colorScales: S.colorScales, units: S.units,
                         decimals: S.decimals, experiments: S.experiments, observation: S.observation,
-                        aodDisplay: S.aodDisplay, aodSnapshot: S.aodSnapshot, visible: S.visible,
+                        aodDisplay: S.aodDisplay, aodSnapshot: S.aodSnapshot, visible: S.visible, regions: S.regions,
                         variables: [], available: [], expAvail: {}, defaultVariable: null, expMode: "none", layers: {} };
             if (kind === "stations") {                      // variables: configured order, then any others found
                 c.variables = [...(P.variables || [])];
@@ -2850,7 +3557,8 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
         function sendState() {
             if (!info || !frame || !frame.contentWindow) return;
             const ref = Object.fromEntries(IDX.refs.map(r => [r.id, refShown(r)]));
-            frame.contentWindow.postMessage({ src: "mmv-index", state: { theme, variable, traces, single, ref, opacity, visible: vis } }, "*");
+            frame.contentWindow.postMessage({ src: "mmv-index", state: { theme, variable, traces, single, ref, opacity, visible: vis,
+                                                                         plotType, plotRegion } }, "*");
         }
         window.addEventListener("message", e => {
             const d = e.data;
@@ -2862,7 +3570,9 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
             if (d.type === "view") view = { center: d.center, zoom: d.zoom };
             else if (d.type === "ref") { refOn[d.key] = d.on; updateRefs(); }  // toggled in the map's layer control
             else if (d.type === "grid") { gridOn = d.on; updateRefs(); }
-            else if (d.type === "visible") { vis = d.key; updateVis(); }   // picked in the map's layer control
+            else if (d.type === "visible") vis = d.key;      // VIIRS visible imagery, picked in the map's layer control
+            else if (d.type === "layers") mapLayers = d.layers;   // base map, boundaries, labels (layer control)
+            else if (d.type === "custom") customPoly = d.poly;   // Plot region = Custom: the polygon drawn
             else if (d.type === "ready") {
                 info = d;
                 // variable: the one chosen before on this page, else the page default
@@ -2870,7 +3580,7 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
                 const want = page in varByPage ? varByPage[page] : d.defaultVariable;
                 variable = want === null ? null : av.includes(want) ? want : (av.includes(d.defaultVariable) ? d.defaultVariable : (av[0] ?? null));
                 fixSingle();
-                buildVariableButtons(); updateExperiments(); updateRefs(); deliverRefs();
+                buildPlotButtons(); buildVariableButtons(); updateExperiments(); updateRefs(); deliverRefs();
             }
         });
 
@@ -2879,18 +3589,10 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
         // <cycle>/<ref>.html: loaded on demand in a hidden frame, which hands them over, and
         // passed on to the page shown. On the VIIRS/TEMPO model pages the AOD
         // references are switched off (that page shows the satellite field itself).
-        // VIIRS visible imagery (NASA GIBS tiles, loaded by the page itself): one at a time, or none
+        // VIIRS visible imagery (NASA GIBS tiles, loaded by the page itself): one at a time, or none.
+        // Picked in the layer control of the map (top right); kept here so it survives page changes.
         let vis = (IDX.visible || []).some(v => v.id === IDX.visibleStart) ? IDX.visibleStart : null;
-        const visList = document.getElementById("vis-list");
-        visList.innerHTML = (IDX.visible || []).map((v, i) => `<label class="ref-row"><input type="checkbox" data-v="${i}">` +
-                                                              `<span>${esc(v.label)}</span></label>`).join("");
-        function updateVis() { visList.querySelectorAll("input").forEach(b => { b.checked = IDX.visible[+b.dataset.v].id === vis; }); }
-        visList.addEventListener("change", e => {
-            const id = IDX.visible[+e.target.dataset.v].id;
-            vis = e.target.checked ? id : null;          // checking one unchecks the others
-            updateVis(); sendState();
-        });
-        updateVis();
+        let mapLayers = null, customPoly = null;          // layer-control choices; custom region (kept across pages)
         const refOn = Object.fromEntries(IDX.refs.map(r => [r.id, r.show]));
         const dataCache = {}, loaders = {}, sentRefs = new Set();   // data of the cycle shown: "<cycle>/<id>" -> {meta, data}
         let pendingView = null;                                      // "<cycle>/<page>" waiting for its data
@@ -2989,6 +3691,34 @@ INDEX_TEMPLATE = r"""<!DOCTYPE html>
                 btn.onclick = () => { wantPage = p.id === page ? null : p.id; loadPage(); };   // 2nd click = none
                 platformContainer.appendChild(btn);
             });
+        }
+        // ---- Plot type + Plot region (station pages; greyed out on the others) ----
+        //   Plot type:   Time-series | Scatter (x = observation, y = model)
+        //   Plot region: Per Station (click a station) | CONUS | EPA Regions (click a region: mean of its stations)
+        //                | Custom (draw a polygon on the map)
+        let plotType = "ts", plotRegion = "station";
+        const PLOT_TYPES = [["ts", "Time-series"], ["scatter", "Scatter"]];
+        const PLOT_REGIONS = [["station", "Per Station"], ["conus", "CONUS"], ["epa", "EPA Regions"], ["custom", "Custom"]];
+        function choiceButtons(box, opts, cur, enabled, pick) {
+            box.innerHTML = "";
+            opts.forEach(([id, label, ok = true, tip = ""]) => {
+                const b = document.createElement("button");
+                b.className = "btn-toggle" + (id === cur ? " active" : "") + (enabled && ok ? "" : " disabled");
+                b.textContent = label;
+                b.title = enabled ? tip : "Station platforms only";
+                b.onclick = () => { if (id !== cur) pick(id); };
+                box.appendChild(b);
+            });
+        }
+        function buildPlotButtons() {
+            const on = !!info && info.kind === "stations";
+            choiceButtons(document.getElementById("ptype-container"), PLOT_TYPES, plotType, on,
+                          id => { plotType = id; buildPlotButtons(); sendState(); });
+            const noReg = "Region outlines were not available when the website was built";
+            choiceButtons(document.getElementById("preg-container"),
+                          PLOT_REGIONS.map(([id, l]) => { const ok = id === "station" || id === "custom" || !!S.regions;
+                                                          return [id, l, ok, ok ? (id === "custom" ? "Draw your own region on the map" : "") : noReg]; }),
+                          plotRegion, on, id => { plotRegion = id; buildPlotButtons(); sendState(); });
         }
         const variableContainer = document.getElementById("variable-container");
         function buildVariableButtons() {

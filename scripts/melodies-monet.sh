@@ -1,7 +1,10 @@
 #!/bin/bash
 #==============================================================================
-# mm_plots.sh -- MELODIES-MONET verification for ONE platform (DATASET).
-# Loops over all SPECIES of the platform, and for each over PLOT_TYPES.
+# melodies-monet.sh -- MELODIES-MONET verification for ONE platform (DATASET).
+# Loops over all SPECIES of the platform. For each species, ONE Python run
+# opens the models and obs, pairs them once, and then does stats and every
+# plot type in PLOT_TYPES (reading large model grids only once per species).
+#
 # control.yaml is assembled from static templates in ${YAML_DIR};
 # only cycle-dependent parts are generated:
 #   - analysis dates/output dirs     (@START_TIME@ @END_TIME@, output_dir[_save])
@@ -11,15 +14,19 @@
 #   - domain lists                   (@DOMAIN_TYPE@ @DOMAIN_NAME@)
 #   - CSI thresholds                 (@CSI_THRESHOLDS@, from csi_thresholds.txt)
 #   - paired-file prefix             (@SAVE_PREFIX@ = <species>_<CDATE>)
+# control.yaml holds analysis + model + obs + variables; each plot template is
+# filled into its own file (plots/<plot_type>.yaml) and merged by the Python.
 #
 # Directories:
 #   ${FIG_DIR}/<platform>/<species>/          PNG figures + stats tables
 #   ${OUTPUT_DIR}/<platform>/                 paired netCDF (<species>_<CDATE>_<pair>.nc4)
-#   ${RUN_DIR}/mm_plots/<platform>/<CDATE>/   scratch: control.yaml, obs link, status
+#   ${RUN_DIR}/<platform>/<CDATE>/<species>/  scratch: control.yaml, plots/, obs link
 #                                             (removed at the end if nothing failed)
 #
-# Failure handling: each species and each plot type runs in its own subshell,
-# so a crash (or 'exit') only ends that species/plot type; the rest continue.
+# Failure handling: each species runs in its own subshell, so a crash (or
+# 'exit') only ends that species. Inside Python, each plot group runs in its
+# own try/except, so one failing plot type doesn't stop the others. Plot types
+# Python never reports (crash while reading/pairing) are marked FAILED here.
 #
 # Environment (from Rocoto): CDATE DATASET
 # From mm.settings: FIG_DIR OUTPUT_DIR RUN_DIR OBS_DIR YAML_DIR USH_DIR PYTHON
@@ -79,8 +86,15 @@ model_file() { echo "${MODEL_OUTPUT_DIR}/aqm_${1}_${2}.nc"; }
 
 # record SPECIES PLOT_TYPE STATUS : append one line to the status file.
 # Subshells can't change parent arrays, so results are passed through a file.
+# (melodies_monet_analysis.py writes to the same file, in the same format.)
 STATUS_FILE=${run_root}/plot_status.txt
 record() { printf "%-12s %-18s %s\n" "$1" "$2" "$3" >> ${STATUS_FILE}; }
+
+# has_status SPECIES PLOT_TYPE : true if the status file has a line for this pair
+# (exact field match with awk: species names like 'PM2.5' are not regex-safe)
+has_status() {
+    awk -v s="$1" -v p="$2" '$1==s && $2==p {f=1} END {exit !f}' ${STATUS_FILE}
+}
 
 #------------------------------------------------------------------------------
 # Experiments: read experiments.yaml ONCE into associative arrays keyed by
@@ -238,85 +252,99 @@ for species in "${SPECIES[@]}"; do
       exit 0
     fi
 
-    # Base YAML shared by every plot type: analysis + model + obs + variables
-    base_yaml=${rundir}/base.control.yaml
+    # control.yaml: analysis + model + obs + variables (shared by all plot types)
+    ctl=${rundir}/control.yaml
     cat ${TEMPLATE_DIR}/analysis.yaml \
         ${model_block} \
         ${TEMPLATE_DIR}/obs/${platform}.yaml \
-        ${TEMPLATE_DIR}/variables/${species}.yaml > ${base_yaml}
-    fill ${base_yaml} START_TIME "${start_time_yaml}"
-    fill ${base_yaml} END_TIME   "${end_time_yaml}"
-    fill ${base_yaml} SAVE_PREFIX "${species}_${CDATE}"
-    fill ${base_yaml} OUTPUT_DIR      "${figdir}"     # PNGs + stats tables
-    fill ${base_yaml} OUTPUT_DIR_SAVE "${save_dir}"   # paired netCDF
+        ${TEMPLATE_DIR}/variables/${species}.yaml > ${ctl}
+    fill ${ctl} START_TIME "${start_time_yaml}"
+    fill ${ctl} END_TIME   "${end_time_yaml}"
+    fill ${ctl} SAVE_PREFIX "${species}_${CDATE}"
+    fill ${ctl} OUTPUT_DIR      "${figdir}"     # PNGs + stats tables
+    fill ${ctl} OUTPUT_DIR_SAVE "${save_dir}"   # paired netCDF
+    ln -sf ${obsfile} ${rundir}/test5.nc         # obs file name used in obs/<platform>.yaml
 
     data_list=$(join , "${pairs[@]}")
     model_list=$(join , "${models[@]}")
     csi_thr=$(lookup ${TEMPLATE_DIR}/csi_thresholds.txt "${species}")
 
-    # Regional domains: CONUS + EPA regions (AirNow only)
+    # Regional domains (AirNow only): CONUS, plus the EPA regions if
+    # MELODIES_MONET_AIRNOW_DO_EPA_REGIONS=true (mm.settings)
     if [[ ${platform} == "airnow" ]]; then
         rgn_names=("'CONUS'"); rgn_types=("'isinconus'")
-        regions=$(lookup ${TEMPLATE_DIR}/epa_regions.txt "${species}")
-        for r in ${regions:-R1 R2 R3 R4 R5 R6 R7 R8 R9 R10}; do
-            rgn_names+=("'${r}'"); rgn_types+=("'epa_region'")
-        done
+        if [[ ${MELODIES_MONET_AIRNOW_DO_EPA_REGIONS:-false} == "true" ]]; then
+            regions=$(lookup ${TEMPLATE_DIR}/epa_regions.txt "${species}")
+            for r in ${regions:-R1 R2 R3 R4 R5 R6 R7 R8 R9 R10}; do
+                rgn_names+=("'${r}'"); rgn_types+=("'epa_region'")
+            done
+        fi
     else
         rgn_names=("'all'"); rgn_types=("'all'")      # whole domain, no region flags needed
     fi
 
     #--------------------------------------------------------------------------
-    # PLOT_TYPE loop (nested subshell per plot type)
+    # Fill one plot template per plot type -> plots/<plot_type>.yaml
+    # (file name = plot type: the Python uses it in the status file)
     #--------------------------------------------------------------------------
-    for plot_type in "${PLOT_TYPES[@]}"; do
+    plotdir=${rundir}/plots
+    mkdir -p ${plotdir}
+    plot_files=()                            # filled templates passed to Python
+    run_types=()                             # plot types Python must report on
 
-      if [[ ! -r ${TEMPLATE_DIR}/plots/${plot_type}.yaml ]]; then
+    for plot_type in "${PLOT_TYPES[@]}"; do
+      tmpl=${TEMPLATE_DIR}/plots/${plot_type}.yaml
+      if [[ ! -r ${tmpl} ]]; then
         echo "=== ${species} ${plot_type}: no template"
         record "${species}" "${plot_type}" "FAILED (no plot template)"
         continue
       fi
-      echo "=== ${species} ${plot_type}: starting $(date -u)"
-
-      prc=0
-      (
-        workdir=${rundir}/${plot_type}
-        mkdir -p ${workdir}
-        cd ${workdir} || exit 1
-        rm -f tmp.control.yaml* control.yaml
-        ln -sf ${obsfile} test5.nc
-
-        dnames=("${rgn_names[@]}"); dtypes=("${rgn_types[@]}")
-
-        # Assemble control.yaml = base + plot template, then fill tokens
-        ctl=tmp.control.yaml.${species}.${YYYYMMDD}.${plot_type}
-        cat ${base_yaml} ${TEMPLATE_DIR}/plots/${plot_type}.yaml > ${ctl}
-        fill ${ctl} DOMAIN_TYPE "$(join , "${dtypes[@]}")"
-        fill ${ctl} DOMAIN_NAME "$(join , "${dnames[@]}")"
-        fill ${ctl} DATA        "${data_list}"
-        fill ${ctl} MODEL_NAMES "${model_list}"
-        if [[ -n ${csi_thr} ]]; then
-          fill ${ctl} CSI_THRESHOLDS "${csi_thr}"
-        else
-          sed -i '/@CSI_THRESHOLDS@/d' ${ctl}    # species without thresholds
-        fi
-        ln -sf ${ctl} control.yaml
-
-        ${PYTHON} ${USH_DIR}/melodies_monet_analysis.py ${platform} ${plot_type}  # subshell exit status = this
-      ) || prc=$?
-
-      if (( prc != 0 )); then
-        echo "=== ${species} ${plot_type}: FAILED (exit ${prc}), continuing"
-        record "${species}" "${plot_type}" "FAILED (exit ${prc})"
-      else
-        echo "=== ${species} ${plot_type}: done $(date -u)"
-        record "${species}" "${plot_type}" "SUCCESS"
+      # CSI needs threshold_list: skip (instead of crashing) when the species
+      # has no line in csi_thresholds.txt
+      if [[ ${plot_type} == "csi" && -z ${csi_thr} ]]; then
+        echo "=== ${species} csi: no '${species}' line in csi_thresholds.txt, skipping"
+        record "${species}" "${plot_type}" "SKIPPED (no CSI thresholds)"
+        continue
       fi
 
-    done # PLOT_TYPES
+      pf=${plotdir}/${plot_type}.yaml
+      cp ${tmpl} ${pf}
+      fill ${pf} DOMAIN_TYPE "$(join , "${rgn_types[@]}")"
+      fill ${pf} DOMAIN_NAME "$(join , "${rgn_names[@]}")"
+      fill ${pf} DATA        "${data_list}"
+      fill ${pf} MODEL_NAMES "${model_list}"
+      if [[ -n ${csi_thr} ]]; then
+        fill ${pf} CSI_THRESHOLDS "${csi_thr}"   # no-op for non-CSI templates
+      fi
+      plot_files+=("${pf}")
+      run_types+=("${plot_type}")
+    done
+
+    if (( ${#plot_files[@]} == 0 )); then
+      echo "Nothing to run for ${species}"
+      exit 0
+    fi
+
+    #--------------------------------------------------------------------------
+    # ONE Python run: read + pair once, then stats and all plot types.
+    # Python appends one status line per plot type to ${STATUS_FILE}.
+    #--------------------------------------------------------------------------
+    echo "=== ${species}: running ${run_types[*]}  $(date -u)"
+    prc=0
+    ${PYTHON} ${USH_DIR}/melodies_monet_analysis.py \
+        "${platform}" "${species}" "${STATUS_FILE}" "${plot_files[@]}" || prc=$?
+
+    # Plot types Python never reported (crash while reading/pairing, OOM kill...)
+    for plot_type in "${run_types[@]}"; do
+      if ! has_status "${species}" "${plot_type}"; then
+        record "${species}" "${plot_type}" "FAILED (exit ${prc})"
+      fi
+    done
+    echo "=== ${species}: Python finished (exit ${prc}) $(date -u)"
   ) || rc=$?
 
   # Species subshell died before recording anything (unexpected crash)
-  if (( rc != 0 )) && ! grep -q "^${species} " ${STATUS_FILE}; then
+  if (( rc != 0 )) && ! awk -v s="${species}" '$1==s {f=1} END {exit !f}' ${STATUS_FILE}; then
     record "${species}" "ALL" "FAILED (exit ${rc})"
   fi
   echo "### ${species}: finished $(date -u)"

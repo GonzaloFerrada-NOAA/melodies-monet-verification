@@ -1,5 +1,15 @@
 # Change log - ordered from newest to oldest
 
+2026-12-05:     Dashboard: VIIRS visible imagery moved to the map's layer control
+                (top right); separate 'Boundaries' (Natural Earth lines, yaml 
+                map.boundary_lines) and 'Labels' (CARTO tiles, yaml map.labels) 
+                check boxes; OpenStreetMap/OpenTopoMap removed. New left-panel 
+                sections 'Plot type' (Time-series | Scatter) and 'Plot region' 
+                (Per Station | CONUS | EPA Regions | Custom) for station platforms: 
+                regional charts show the mean of the stations in the region with 
+                a 25th-75th percentile band (yaml 'regions'). Region outlines 
+                come from the cartopy Natural Earth states (CARTOPY_DATA_DIR).
+
 2026-12-04:     New optional experiments.yaml key 'radius_of_influence' (meters,
                 default 12000) used for station pairing in melodies-monet.sh.
                 GEFS-Aerosols and UFS-Chem (0.25 deg) set to 25000.
